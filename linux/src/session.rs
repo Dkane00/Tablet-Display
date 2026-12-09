@@ -1,7 +1,9 @@
 //! One connection from the tablet app: send it video, take touches back.
 //!
 //! Wire format (all numbers big-endian):
-//!   tablet → PC, once:  "TDSP" , version u8 (=1), screen width u16, height u16, dpi u16
+//!   tablet → PC, once:  "TDSP" , version u8 (1 or 2), screen width u16, height u16, dpi u16
+//!                       version 2 adds: length u16, then the tablet's settings as
+//!                       UTF-8 "key=value" lines (empty value = use the PC's setting)
 //!   tablet → PC, then:  type u8, length u16, payload
 //!       type 1 TOUCH: count u8, then count × (pointer id u8, x u16, y u16)
 //!                     x/y are 0..65535 across the video picture; the list is
@@ -9,20 +11,31 @@
 //!   PC → tablet:        type u8, length u32, payload
 //!       type 1 CONFIG: video width u16, height u16
 //!       type 2 FRAME:  one H.264 access unit, Annex-B byte stream
+//!       type 3 INFO:   UTF-8 "key=value" lines: the PC's monitors, the settings
+//!                      in use, and the PC's own settings (keys starting "pc.")
 
 use crate::config::{Config, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
 use crate::touch::{Finger, InputDevice, TouchMouse, TouchScreen};
-use crate::{display, log, video};
+use crate::{display, evdi, log, video};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAGIC: &[u8; 4] = b"TDSP";
-const VERSION: u8 = 1;
+const MAX_VERSION: u8 = 2;
 const IN_TOUCH: u8 = 1;
 const OUT_CONFIG: u8 = 1;
 const OUT_FRAME: u8 = 2;
+const OUT_INFO: u8 = 3;
+
+fn size_msg((w, h): (u32, u32)) -> Vec<u8> {
+    let mut v = Vec::with_capacity(4);
+    v.extend_from_slice(&(w as u16).to_be_bytes());
+    v.extend_from_slice(&(h as u16).to_be_bytes());
+    v
+}
 
 fn send(w: &mut TcpStream, buf: &mut Vec<u8>, kind: u8, payload: &[u8]) -> std::io::Result<()> {
     buf.clear();
@@ -32,32 +45,101 @@ fn send(w: &mut TcpStream, buf: &mut Vec<u8>, kind: u8, payload: &[u8]) -> std::
     w.write_all(buf)
 }
 
-pub fn run(cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
+pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     stream.set_nodelay(true).map_err(io)?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(io)?;
     let mut hello = [0u8; 11];
     stream.read_exact(&mut hello).map_err(|e| format!("no hello from tablet: {e}"))?;
-    if &hello[0..4] != MAGIC || hello[4] != VERSION {
-        return Err("not the Tablet Display app, or a different version".into());
+    if &hello[0..4] != MAGIC || hello[4] == 0 || hello[4] > MAX_VERSION {
+        return Err("not the Tablet Display app, or a newer version — update the PC program".into());
     }
-    let tw = u16::from_be_bytes([hello[5], hello[6]]);
-    let th = u16::from_be_bytes([hello[7], hello[8]]);
+    let mut prefs = String::new();
+    if hello[4] >= 2 {
+        let mut len = [0u8; 2];
+        stream.read_exact(&mut len).map_err(|e| format!("no settings from tablet: {e}"))?;
+        let mut text = vec![0u8; u16::from_be_bytes(len) as usize];
+        stream.read_exact(&mut text).map_err(|e| format!("no settings from tablet: {e}"))?;
+        prefs = String::from_utf8_lossy(&text).to_string();
+    }
+    let (mut eff, problems) = pc_cfg.with_tablet_prefs(&prefs);
+    for p in problems {
+        log(&format!("tablet setting ignored: {p}"));
+    }
+    let chosen: Vec<String> =
+        prefs.lines().filter(|l| l.split_once('=').map(|(_, v)| !v.trim().is_empty()).unwrap_or(false)).map(String::from).collect();
+    if !chosen.is_empty() {
+        log(&format!("tablet asks for: {}", chosen.join(", ")));
+    }
+    // The PC's real monitors (before any virtual one), for the tablet's menu.
+    let real_monitors = display::monitors().unwrap_or_default();
+    let tw = u16::from_be_bytes([hello[5], hello[6]]) as u32;
+    let th = u16::from_be_bytes([hello[7], hello[8]]) as u32;
+    let dpi = (u16::from_be_bytes([hello[9], hello[10]]) as u32).max(80);
     stream.set_read_timeout(None).map_err(io)?;
 
-    let mon = display::find_monitor(&cfg.output)?;
-    log(&format!(
-        "tablet connected ({tw}x{th}); mirroring {} {}x{}+{}+{}",
-        mon.name, mon.w, mon.h, mon.x, mon.y
-    ));
+    // In extend mode this holds the virtual monitor; dropping it unplugs it.
+    let mut extra: Option<(evdi::VirtualMonitor, String, Watchdog)> = None;
+    let mut pictures: Option<Arc<video::FrameSlot>> = None;
+    // Anything that can't be done falls back to mirroring, with a note for the tablet.
+    let mut note = String::new();
+    let mut started = None;
+    if eff.mode == "extend" {
+        let slot = video::FrameSlot::new();
+        match extend(&eff, tw, th, dpi, slot.clone()) {
+            Ok((vm, name, mon, dog)) => started = Some((vm, name, mon, dog, slot)),
+            Err(e) => {
+                log(&format!("extend mode could not start ({e}); mirroring instead"));
+                note = format!("Extend mode could not start: {e}. Showing a mirror instead.");
+                eff.mode = "mirror".into();
+            }
+        }
+    }
+    let cfg = &eff;
+    let mon = if let Some((vm, name, mon, dog, slot)) = started {
+        extra = Some((vm, name, dog));
+        pictures = Some(slot);
+        log(&format!(
+            "tablet connected ({tw}x{th}); extended desktop: {} {}x{}+{}+{}",
+            mon.name, mon.w, mon.h, mon.x, mon.y
+        ));
+        mon
+    } else {
+        let mon = match display::find_monitor(&cfg.output) {
+            Ok(m) => m,
+            Err(e) if cfg.output != "primary" => {
+                log(&format!("{e}; mirroring the primary monitor instead"));
+                note = format!("Monitor {} was not found. Showing the main monitor instead.", cfg.output);
+                display::find_monitor("primary")?
+            }
+            Err(e) => return Err(e),
+        };
+        log(&format!(
+            "tablet connected ({tw}x{th}); mirroring {} {}x{}+{}+{}",
+            mon.name, mon.w, mon.h, mon.x, mon.y
+        ));
+        mon
+    };
+
+    let mut info = String::new();
+    let list: Vec<String> = real_monitors.iter().map(|m| format!("{} {}x{}", m.name, m.w, m.h)).collect();
+    info.push_str(&format!("monitors={}\n", list.join(",")));
+    info.push_str(&format!("extend_available={}\n", evdi::available() as u8));
+    info.push_str(&format!("note={}\n", note.replace('\n', " ")));
+    for k in crate::config::TABLET_KEYS {
+        let v = if *k == "output" && cfg.mode == "mirror" { mon.name.clone() } else { cfg.get(k) };
+        info.push_str(&format!("{k}={v}\npc.{k}={}\n", pc_cfg.get(k)));
+    }
 
     let (made, dev_name) = if cfg.touch_input == "touch" {
         (TouchScreen::create(TOUCH_DEVICE_NAME, mon.mm_w, mon.mm_h).map(InputDevice::Touch), TOUCH_DEVICE_NAME)
     } else {
         (TouchMouse::create(MOUSE_DEVICE_NAME, mon.w, mon.h).map(InputDevice::Mouse), MOUSE_DEVICE_NAME)
     };
+    let mut mapped_device: Option<&'static str> = None;
     let mut touch = match made {
         Ok(t) => {
+            mapped_device = Some(dev_name);
             let out = mon.name.clone();
             std::thread::spawn(move || {
                 if let Err(e) = display::map_touch_to_output(dev_name, &out) {
@@ -76,20 +158,50 @@ pub fn run(cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         }
     };
 
-    let (child, mut frames) = video::start(cfg, &mon)?;
-    let child = Arc::new(Mutex::new(child));
+    // Extend: the tablet's picture is the copy evdi hands us. Mirror: capture
+    // that monitor's part of the X screen.
+    let source = match &pictures {
+        Some(slot) => video::Source::Frames(slot.clone()),
+        None => video::Source::Screen(mon.clone()),
+    };
+    let (first_child, first_frames, first_size) = video::start(cfg, &source)?;
+    let child = Arc::new(Mutex::new(first_child));
+    let closing = Arc::new(AtomicBool::new(false));
 
     let mut writer = stream.try_clone().map_err(io)?;
     let mut buf = Vec::with_capacity(256 * 1024);
-    let mut cfg_msg = Vec::new();
-    cfg_msg.extend_from_slice(&(mon.w as u16).to_be_bytes());
-    cfg_msg.extend_from_slice(&(mon.h as u16).to_be_bytes());
-    send(&mut writer, &mut buf, OUT_CONFIG, &cfg_msg).map_err(io)?;
+    send(&mut writer, &mut buf, OUT_INFO, info.as_bytes()).map_err(io)?;
+    send(&mut writer, &mut buf, OUT_CONFIG, &size_msg(first_size)).map_err(io)?;
 
-    // Video: GStreamer → tablet, on its own thread.
+    // Keep touch aimed at the right place if monitors are moved around.
+    // (xrandr --current only: cheap, X does not re-read the monitors.)
+    if let Some(dev) = mapped_device {
+        let (closing3, name, mut geo) = (closing.clone(), mon.name.clone(), (mon.x, mon.y, mon.w, mon.h));
+        std::thread::spawn(move || {
+            while !closing3.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(3));
+                if let Ok(m) = display::find_monitor(&name) {
+                    if (m.x, m.y, m.w, m.h) != geo {
+                        geo = (m.x, m.y, m.w, m.h);
+                        log(&format!("{name} moved to {}x{}+{}+{}; re-aiming touch", m.w, m.h, m.x, m.y));
+                        let _ = display::map_touch_to_output(dev, &name);
+                    }
+                }
+            }
+        });
+    }
+
+    // Video: GStreamer → tablet, on its own thread. If the encoder stops
+    // (mirror: the screen layout changed; extend: the picture size changed),
+    // start it again instead of hanging up.
+    let (child2, closing2, cfg2) = (child.clone(), closing.clone(), cfg.clone());
     let video_thread = std::thread::spawn(move || {
+        let mut frames = first_frames;
+        let mut size = first_size;
+        let mut src = source;
         let mut frame = Vec::with_capacity(256 * 1024);
         let mut count: u64 = 0;
+        let mut restarts: Vec<Instant> = Vec::new();
         let why = loop {
             match video::next_frame(&mut frames, &mut frame) {
                 Ok(true) => {
@@ -97,9 +209,40 @@ pub fn run(cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                         break format!("tablet stopped taking video ({e})");
                     }
                     count += 1;
+                    continue;
                 }
-                Ok(false) => break "video encoder stopped".to_string(),
-                Err(e) => break format!("video read error: {e}"),
+                Ok(false) | Err(_) if closing2.load(Ordering::Relaxed) => break "closing".to_string(),
+                Ok(false) | Err(_) => {}
+            }
+            // The encoder stopped by itself.
+            restarts.retain(|t| t.elapsed() < Duration::from_secs(20));
+            restarts.push(Instant::now());
+            if restarts.len() > 5 {
+                break "video encoder keeps stopping".to_string();
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            if let video::Source::Screen(cur) = &src {
+                let Ok(m) = display::find_monitor(&cur.name) else {
+                    break format!("monitor {} is gone", cur.name);
+                };
+                log(&format!("screen layout changed; restarting video for {} {}x{}+{}+{}", m.name, m.w, m.h, m.x, m.y));
+                src = video::Source::Screen(m);
+            } else {
+                log("virtual monitor picture changed size; restarting video");
+            }
+            match video::start(&cfg2, &src) {
+                Ok((c, f, new_size)) => {
+                    if let Ok(mut old) = child2.lock() {
+                        video::stop(&mut old);
+                        *old = c;
+                    }
+                    frames = f;
+                    if new_size != size && send(&mut writer, &mut buf, OUT_CONFIG, &size_msg(new_size)).is_err() {
+                        break "tablet went away".to_string();
+                    }
+                    size = new_size;
+                }
+                Err(e) => break e,
             }
         };
         let _ = writer.shutdown(Shutdown::Both);
@@ -161,13 +304,127 @@ pub fn run(cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     }
 
     // Clean up: stop the encoder, close the socket, remove the touch device.
+    closing.store(true, Ordering::Relaxed);
     if let Ok(mut c) = child.lock() {
-        let _ = c.kill();
-        let _ = c.wait();
+        video::stop(&mut c);
     }
     let _ = stream.shutdown(Shutdown::Both);
     let (why, count) = video_thread.join().unwrap_or(("video thread crashed".into(), 0));
     drop(touch.take());
+    if let Some((vm, name, dog)) = extra.take() {
+        display::turn_off(&name);
+        drop(vm); // unplug the virtual monitor
+        drop(dog);
+    }
     log(&format!("tablet disconnected after {count} frames: {why}"));
     Ok(())
+}
+
+/// Size of the extra monitor: tablet shape, a bit smaller than the tablet's
+/// own pixels unless asked, rounded to a multiple of 8 for the encoder.
+fn extend_size(cfg: &Config, tw: u32, th: u32) -> (u32, u32) {
+    let (w, h) = match cfg.extend_size.as_str() {
+        "native" => (tw, th),
+        "auto" => (tw * 4 / 5, th * 4 / 5),
+        other => crate::config::parse_size(other).unwrap_or((tw, th)),
+    };
+    ((w / 8 * 8).max(320), (h / 8 * 8).max(200))
+}
+
+/// Safety net for extend mode: if X stops answering (twice in a row, ~10 s),
+/// quit the whole program. Quitting closes evdi, which unplugs the virtual
+/// monitor and lets X carry on — a short freeze instead of a reboot.
+pub struct Watchdog(Arc<AtomicBool>);
+
+impl Watchdog {
+    fn start() -> Watchdog {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            let mut misses = 0;
+            while !s.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                if s.load(Ordering::Relaxed) {
+                    break;
+                }
+                if display::x_alive() {
+                    misses = 0;
+                } else {
+                    misses += 1;
+                    log(&format!("watchdog: X did not answer ({misses})"));
+                    if misses >= 2 {
+                        log("watchdog: X seems stuck — stopping video and quitting to unplug the virtual monitor. \
+                             Set mode = mirror until this is looked at.");
+                        video::kill_all();
+                        std::process::exit(3);
+                    }
+                }
+            }
+        });
+        Watchdog(stop)
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Plugs in the virtual monitor, waits for X to see it, and places it.
+fn extend(
+    cfg: &Config,
+    tw: u32,
+    th: u32,
+    dpi: u32,
+    pictures: Arc<video::FrameSlot>,
+) -> Result<(evdi::VirtualMonitor, String, display::Monitor, Watchdog), String> {
+    let (w, h) = extend_size(cfg, tw, th);
+    // Physical size of the tablet's screen, so X knows the real DPI.
+    let mm_w = tw * 254 / (dpi * 10);
+    let mm_h = th * 254 / (dpi * 10);
+    let before = display::connected_outputs();
+    let layout_before = display::monitors()?;
+    let edid = evdi::make_edid(w, h, mm_w, mm_h);
+    let dog = Watchdog::start();
+    let vm = evdi::VirtualMonitor::plug_in(&edid, w, h, pictures)?;
+
+    // Usually X links evdi to the Intel graphics by itself; make sure, once.
+    // (Asking about providers makes X re-read every monitor, so not in the loop.)
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = display::link_providers();
+    let start = Instant::now();
+    let mut relinked = false;
+    let name = loop {
+        if !relinked && start.elapsed() > Duration::from_secs(3) {
+            let _ = display::link_providers(); // one more try if it is slow to appear
+            relinked = true;
+        }
+        if let Some(n) = display::connected_outputs().into_iter().find(|n| !before.contains(n)) {
+            break n;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("the virtual monitor did not show up in X (log out and in once after installing evdi?)".into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    // Give the desktop a moment to react to the new monitor, then lay things
+    // out ourselves: old monitors where they were, the tablet beside them.
+    std::thread::sleep(Duration::from_millis(1500));
+    display::place_output(&name, w, h, &cfg.extend_side, &cfg.extend_beside, &layout_before)?;
+    let start = Instant::now();
+    loop {
+        if let Ok(m) = display::find_monitor(&name) {
+            log(&format!(
+                "virtual monitor {name} on; {} pictures handed back to X so far",
+                vm.grabs.load(Ordering::Relaxed)
+            ));
+            return Ok((vm, name, m, dog));
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            display::turn_off(&name);
+            return Err(format!("could not turn on {name}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }

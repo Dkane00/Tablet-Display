@@ -1,6 +1,13 @@
 //! Monitor layout from `xrandr`, and pointing the touch device at one monitor.
 
 use std::process::Command;
+
+/// Runs an X tool with a time limit, so a stuck X server can never hang us.
+pub fn x_tool(prog: &str) -> Command {
+    let mut c = Command::new("timeout");
+    c.args(["-k", "1", "6", prog]);
+    c
+}
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -15,10 +22,11 @@ pub struct Monitor {
     pub mm_h: u32,
 }
 
+/// Uses `xrandr --current` (see `xrandr()` below for why).
 /// Parses lines like `HDMI-1 connected primary 1920x1080+0+0 (normal ...) 480mm x 270mm`.
 pub fn monitors() -> Result<Vec<Monitor>, String> {
-    let out = Command::new("xrandr")
-        .arg("--query")
+    let out = x_tool("xrandr")
+        .arg("--current")
         .output()
         .map_err(|e| format!("could not run xrandr: {e}"))?;
     if !out.status.success() {
@@ -78,7 +86,7 @@ pub fn find_monitor(wanted: &str) -> Result<Monitor, String> {
 pub fn map_touch_to_output(device_name: &str, output: &str) -> Result<(), String> {
     let start = Instant::now();
     loop {
-        let r = Command::new("xinput").args(["map-to-output", device_name, output]).output();
+        let r = x_tool("xinput").args(["map-to-output", device_name, output]).output();
         match r {
             Ok(o) if o.status.success() => return Ok(()),
             Ok(o) if start.elapsed() > Duration::from_secs(5) => {
@@ -88,4 +96,108 @@ pub fn map_touch_to_output(device_name: &str, output: &str) -> Result<(), String
             _ => std::thread::sleep(Duration::from_millis(200)),
         }
     }
+}
+
+// ------------------------------------------------------------ extend mode
+
+/// Always with --current: a plain xrandr call makes X re-read every
+/// monitor's EDID over its cable (~0.2 s per call, X frozen meanwhile).
+/// --current uses what X already knows; X notices plug/unplug by itself.
+fn xrandr(args: &[&str]) -> Result<String, String> {
+    let out = x_tool("xrandr").arg("--current").args(args).output().map_err(|e| format!("could not run xrandr: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        Err(format!("xrandr {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// Names of outputs X says have a monitor plugged in (on or off).
+pub fn connected_outputs() -> Vec<String> {
+    let text = xrandr(&[]).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.len() >= 2 && w[1] == "connected").then(|| w[0].to_string())
+        })
+        .collect()
+}
+
+/// evdi shows up in X as a second "provider" that can only show pictures the
+/// main graphics chip draws. Link any such provider to the main one.
+pub fn link_providers() -> Result<(), String> {
+    let text = xrandr(&["--listproviders"])?;
+    let mut source: Option<String> = None;
+    let mut sinks: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some(id) = line.split("id: ").nth(1).and_then(|r| r.split_whitespace().next()) else { continue };
+        if source.is_none() && line.contains("Source Output") {
+            source = Some(id.to_string());
+        } else if line.contains("Sink Output") && line.contains("associated providers: 0") {
+            sinks.push(id.to_string());
+        }
+    }
+    let Some(src) = source else { return Ok(()) };
+    for s in sinks {
+        if s != src {
+            xrandr(&["--setprovideroutputsource", &s, &src])?;
+        }
+    }
+    Ok(())
+}
+
+/// Turns the new monitor on and puts it beside another one, putting every
+/// other monitor back where it was in `before` (the desktop may have moved
+/// them to make room). One xrandr command, so it happens in one step.
+/// `side` is right, left, above or below; `beside` is an output name or "auto"
+/// (auto = the monitor furthest in that direction).
+pub fn place_output(name: &str, w: u32, h: u32, side: &str, beside: &str, before: &[Monitor]) -> Result<(), String> {
+    let others: Vec<&Monitor> = before.iter().filter(|m| m.name != name).collect();
+    let target = if beside == "auto" {
+        match side {
+            "left" => others.iter().min_by_key(|m| m.x),
+            "above" => others.iter().min_by_key(|m| m.y),
+            "below" => others.iter().max_by_key(|m| m.y + m.h as i32),
+            _ => others.iter().max_by_key(|m| m.x + m.w as i32),
+        }
+    } else {
+        others.iter().find(|m| m.name == beside)
+    };
+    let (w, h) = (w as i32, h as i32);
+    let (mut x, mut y) = match target {
+        Some(t) => match side {
+            "left" => (t.x - w, t.y),
+            "above" => (t.x, t.y - h),
+            "below" => (t.x, t.y + t.h as i32),
+            _ => (t.x + t.w as i32, t.y),
+        },
+        None => (0, 0),
+    };
+    // X positions can't be negative: if the new monitor goes left/above,
+    // shift everything over.
+    let (dx, dy) = ((-x).max(0), (-y).max(0));
+    x += dx;
+    y += dy;
+    let mut args: Vec<String> = Vec::new();
+    for m in &others {
+        args.extend(["--output".into(), m.name.clone(), "--pos".into(), format!("{}x{}", m.x + dx, m.y + dy)]);
+    }
+    args.extend(["--output".into(), name.into(), "--mode".into(), format!("{w}x{h}"), "--pos".into(), format!("{x}x{y}")]);
+    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    xrandr(&refs).map(|_| ())
+}
+
+pub fn turn_off(name: &str) {
+    let _ = xrandr(&["--output", name, "--off"]);
+}
+
+/// True if X answers a simple question within 3 seconds.
+/// (Reading one root-window property: no xrandr here — with evdi plugged in,
+/// even `xrandr --current --listproviders` makes X re-read every monitor.)
+pub fn x_alive() -> bool {
+    Command::new("timeout")
+        .args(["-k", "1", "3", "xprop", "-root", "_NET_SUPPORTING_WM_CHECK"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }

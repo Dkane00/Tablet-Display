@@ -20,8 +20,11 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -43,7 +46,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private FrameLayout root;
     private SurfaceView video;
-    private TextView status;
+    private LinearLayout status;
+    private boolean settingsOpen;
+    private boolean hintShown;
+    // Three-finger tap (opens Settings) tracking.
+    private boolean threeFingers;
+    private long gestureStart;
 
     private volatile Surface surface;
     private volatile Link link;
@@ -70,11 +78,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         });
         root.addView(video, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
 
-        status = new TextView(this);
-        status.setText(R.string.waiting);
-        status.setTextColor(0xFFCCCCCC);
-        status.setTextSize(22);
+        // Shown while there is no picture: what to do, and a Settings button.
+        status = new LinearLayout(this);
+        status.setOrientation(LinearLayout.VERTICAL);
         status.setGravity(Gravity.CENTER);
+        status.setBackgroundColor(Color.BLACK);
+        TextView waiting = new TextView(this);
+        waiting.setText(R.string.waiting);
+        waiting.setTextColor(0xFFCCCCCC);
+        waiting.setTextSize(22);
+        waiting.setGravity(Gravity.CENTER);
+        status.addView(waiting);
+        Button gear = new Button(this);
+        gear.setText("⚙  Settings");
+        gear.setTextSize(20);
+        gear.setOnClickListener(v -> openSettings());
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        glp.topMargin = (int) (32 * getResources().getDisplayMetrics().density);
+        status.addView(gear, glp);
         root.addView(status, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -115,6 +137,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+    }
+
+    /** Back opens Settings instead of closing the app ("Close app" is in Settings). */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        openSettings();
+    }
+
+    private void openSettings() {
+        if (settingsOpen) return;
+        settingsOpen = true;
+        SettingsDialog.show(this, () -> {
+            // New settings take effect on a fresh connection.
+            stopLink();
+            startLinkIfReady();
+        }, this::finish);
+        // Clear the flag when the dialog goes away (any button or outside tap).
+        root.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (hasWindowFocus()) {
+                    settingsOpen = false;
+                    hideSystemBars();
+                } else {
+                    root.postDelayed(this, 300);
+                }
+            }
+        }, 300);
     }
 
     private void hideSystemBars() {
@@ -190,9 +241,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // ---- touches ----
 
     private void sendTouches(MotionEvent ev, int w, int h) {
+        int action = ev.getActionMasked();
+        // Three-finger tap = Settings. Once a third finger lands, tell the PC
+        // every finger lifted and keep this gesture to ourselves.
+        if (action == MotionEvent.ACTION_DOWN) {
+            threeFingers = false;
+            gestureStart = ev.getEventTime();
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN && ev.getPointerCount() >= 3 && !threeFingers) {
+            threeFingers = true;
+            sendFingers(new byte[]{1, 0, 1, 0}, 4); // TOUCH, length 1, no fingers
+        }
+        if (threeFingers) {
+            if (action == MotionEvent.ACTION_UP && ev.getEventTime() - gestureStart < 800) openSettings();
+            return;
+        }
         Link l = link;
         if (l == null || w <= 0 || h <= 0) return;
-        int action = ev.getActionMasked();
         int lifted = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
                 ? ev.getActionIndex() : -1;
         int n = action == MotionEvent.ACTION_CANCEL ? 0 : ev.getPointerCount();
@@ -215,7 +280,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         msg[1] = (byte) (len >> 8);
         msg[2] = (byte) len;
         msg[3] = (byte) count;
-        final int total = 3 + len;
+        sendFingers(msg, 3 + len);
+    }
+
+    private void sendFingers(byte[] msg, int total) {
+        Link l = link;
+        if (l == null) return;
         sendHandler.post(() -> l.write(msg, total));
     }
 
@@ -305,6 +375,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     onVideoSize(w, h);
                 } else if (type == 2) {
                     feed(buf, len);
+                } else if (type == 3) {
+                    String note = SettingsDialog.saveInfo(MainActivity.this,
+                            new String(buf, 0, len, java.nio.charset.StandardCharsets.UTF_8));
+                    runOnUiThread(() -> {
+                        if (!note.isEmpty()) {
+                            Toast.makeText(MainActivity.this, note, Toast.LENGTH_LONG).show();
+                        } else if (!hintShown) {
+                            hintShown = true;
+                            Toast.makeText(MainActivity.this,
+                                    "Settings: press Back, or tap with three fingers", Toast.LENGTH_LONG).show();
+                        }
+                    });
                 }
             }
         }
@@ -322,8 +404,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 h = m.heightPixels;
             }
             int dpi = getResources().getDisplayMetrics().densityDpi;
-            return new byte[]{'T', 'D', 'S', 'P', 1,
-                    (byte) (w >> 8), (byte) w, (byte) (h >> 8), (byte) h, (byte) (dpi >> 8), (byte) dpi};
+            byte[] prefs = SettingsDialog.prefsText(MainActivity.this).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] head = {'T', 'D', 'S', 'P', 2,
+                    (byte) (w >> 8), (byte) w, (byte) (h >> 8), (byte) h, (byte) (dpi >> 8), (byte) dpi,
+                    (byte) (prefs.length >> 8), (byte) prefs.length};
+            byte[] all = new byte[head.length + prefs.length];
+            System.arraycopy(head, 0, all, 0, head.length);
+            System.arraycopy(prefs, 0, all, head.length, prefs.length);
+            return all;
         }
 
         private void onVideoSize(int w, int h) {

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// "mirror" (Phase 1). "extend" comes in Phase 2.
+    /// "mirror" (copy a monitor) or "extend" (the tablet is an extra monitor).
     pub mode: String,
     /// Monitor to mirror: an xrandr name like HDMI-1, or "primary".
     pub output: String,
@@ -24,6 +24,13 @@ pub struct Config {
     /// two fingers = scroll; works in every program.
     /// "touch": a real multi-touch screen, for touch-aware apps.
     pub touch_input: String,
+    /// Extend mode: monitor size, "auto" (80% of the tablet's pixels, easier
+    /// to read) or "native" (every tablet pixel) or WxH like 1600x960.
+    pub extend_size: String,
+    /// Extend mode: right, left, above or below ...
+    pub extend_side: String,
+    /// ... of this monitor (xrandr name), or "auto" = the outermost one.
+    pub extend_beside: String,
 }
 
 pub const APP_PACKAGE: &str = "io.github.dkane00.tabletdisplay";
@@ -44,6 +51,9 @@ impl Default for Config {
             serial: String::new(),
             show_pointer: true,
             touch_input: "mouse".into(),
+            extend_size: "auto".into(),
+            extend_side: "right".into(),
+            extend_beside: "auto".into(),
         }
     }
 }
@@ -95,12 +105,12 @@ impl Config {
         Ok(c)
     }
 
-    fn set(&mut self, k: &str, v: &str) -> Result<(), String> {
+    pub fn set(&mut self, k: &str, v: &str) -> Result<(), String> {
         let num = |v: &str| v.parse::<u32>().map_err(|_| format!("{k}: not a number: {v}"));
         match k {
             "mode" => {
-                if v != "mirror" {
-                    return Err("mode: only \"mirror\" is available so far".into());
+                if v != "mirror" && v != "extend" {
+                    return Err(format!("mode: use mirror or extend (got {v})"));
                 }
                 self.mode = v.into()
             }
@@ -123,17 +133,74 @@ impl Config {
                 }
                 self.touch_input = v.into()
             }
+            "extend_size" => {
+                if v != "auto" && v != "native" && parse_size(v).is_none() {
+                    return Err(format!("extend_size: use auto, native or WxH like 1600x960 (got {v})"));
+                }
+                self.extend_size = v.into()
+            }
+            "extend_side" => {
+                if !["right", "left", "above", "below"].contains(&v) {
+                    return Err(format!("extend_side: use right, left, above or below (got {v})"));
+                }
+                self.extend_side = v.into()
+            }
+            "extend_beside" => self.extend_beside = v.into(),
             _ => return Err(format!("unknown setting {k}")),
         }
         Ok(())
     }
 }
 
+/// Settings the tablet app may choose for itself (anything else stays the PC's).
+pub const TABLET_KEYS: &[&str] = &["mode", "output", "extend_size", "extend_side", "touch_input"];
+
+impl Config {
+    /// This config with the tablet's choices on top. Bad values are skipped.
+    pub fn with_tablet_prefs(&self, prefs: &str) -> (Config, Vec<String>) {
+        let mut c = self.clone();
+        let mut problems = Vec::new();
+        for line in prefs.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            if v.is_empty() || !TABLET_KEYS.contains(&k) {
+                continue; // empty = "use the PC's setting"
+            }
+            if let Err(e) = c.set(k, v) {
+                problems.push(e);
+            }
+        }
+        (c, problems)
+    }
+
+    pub fn get(&self, k: &str) -> String {
+        match k {
+            "mode" => self.mode.clone(),
+            "output" => self.output.clone(),
+            "extend_size" => self.extend_size.clone(),
+            "extend_side" => self.extend_side.clone(),
+            "touch_input" => self.touch_input.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
+pub fn parse_size(v: &str) -> Option<(u32, u32)> {
+    let (w, h) = v.split_once('x')?;
+    let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+    (320..=4096).contains(&w).then_some(())?;
+    (200..=4096).contains(&h).then_some((w, h))
+}
+
 fn print_help() {
     println!(
         "tablet-display — use an Android tablet on USB as a touch screen\n\n\
          Settings come from {} (key = value) and can be overridden here:\n  \
+         --mode M           mirror (copy a monitor) or extend (an extra monitor)\n  \
          --output NAME      monitor to mirror (xrandr name, or primary)\n  \
+         --extend-size S    auto (80% of tablet), native, or WxH\n  \
+         --extend-side S    right, left, above or below ...\n  \
+         --extend-beside N  ... this monitor, or auto (the outermost)\n  \
          --fps N            frames per second (5-60, default 30)\n  \
          --bitrate-kbps N   video bitrate (default 8000)\n  \
          --encoder E        vaapi (default), va or x264\n  \

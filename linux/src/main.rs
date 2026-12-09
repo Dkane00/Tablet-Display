@@ -1,12 +1,13 @@
 //! tablet-display: use an Android tablet, plugged in by USB, as a touch
 //! screen for this Linux (X11) desktop.
 //!
-//! Phase 1: mirror one monitor to the tablet; touches on the tablet act on
-//! that monitor.
+//! Mirror mode copies one monitor to the tablet; extend mode adds the tablet
+//! as an extra monitor (via evdi). Touches act on the monitor shown.
 
 mod adb;
 mod config;
 mod display;
+mod evdi;
 mod session;
 mod touch;
 mod video;
