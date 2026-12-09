@@ -1,0 +1,456 @@
+package io.github.dkane00.tabletdisplay;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+
+/**
+ * Shows the PC's screen and sends finger touches back.
+ *
+ * The PC side ("tablet-display") reaches this app over the USB cable through
+ * `adb reverse`, so this app simply connects to 127.0.0.1 on the tablet.
+ * Wire format is described in linux/src/session.rs.
+ */
+public class MainActivity extends Activity implements SurfaceHolder.Callback {
+    private static final String TAG = "TabletDisplay";
+    private static final int PORT = 27270;
+
+    private FrameLayout root;
+    private SurfaceView video;
+    private TextView status;
+
+    private volatile Surface surface;
+    private volatile Link link;
+    private volatile boolean resumed;
+    private int videoW = 16, videoH = 9;
+
+    /** Touches are written to the PC from here, never on the UI thread. */
+    private HandlerThread sendThread;
+    private Handler sendHandler;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        video = new SurfaceView(this);
+        video.getHolder().addCallback(this);
+        video.setOnTouchListener((v, ev) -> {
+            sendTouches(ev, v.getWidth(), v.getHeight());
+            return true;
+        });
+        root.addView(video, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
+
+        status = new TextView(this);
+        status.setText(R.string.waiting);
+        status.setTextColor(0xFFCCCCCC);
+        status.setTextSize(22);
+        status.setGravity(Gravity.CENTER);
+        root.addView(status, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) layoutVideo();
+        });
+        setContentView(root);
+
+        sendThread = new HandlerThread("touch-send");
+        sendThread.start();
+        sendHandler = new Handler(sendThread.getLooper());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        hideSystemBars();
+        startLinkIfReady();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        // Leaving the app stops the stream, so the PC stops capturing.
+        stopLink();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        stopLink();
+        sendThread.quitSafely();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    private void hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+    }
+
+    /** Size the picture to fill the screen without stretching it. */
+    private void layoutVideo() {
+        int rw = root.getWidth(), rh = root.getHeight();
+        if (rw == 0 || rh == 0) return;
+        int w = rw, h = (int) ((long) rw * videoH / videoW);
+        if (h > rh) {
+            h = rh;
+            w = (int) ((long) rh * videoW / videoH);
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) video.getLayoutParams();
+        if (lp.width != w || lp.height != h) {
+            lp.width = w;
+            lp.height = h;
+            video.setLayoutParams(lp);
+        }
+    }
+
+    // ---- surface (where decoded video is drawn) ----
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        surface = holder.getSurface();
+        startLinkIfReady();
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        stopLink();
+        surface = null;
+    }
+
+    private synchronized void startLinkIfReady() {
+        if (link == null && surface != null && resumed) {
+            link = new Link(surface);
+            link.start();
+        }
+    }
+
+    private synchronized void stopLink() {
+        if (link != null) {
+            link.shutdown();
+            // Wait briefly so the decoder lets go of the surface before it goes away.
+            try { link.join(1000); } catch (InterruptedException ignored) { }
+            link = null;
+        }
+        showStatus(true);
+    }
+
+    private void showStatus(boolean show) {
+        runOnUiThread(() -> status.setVisibility(show ? View.VISIBLE : View.GONE));
+    }
+
+    // ---- touches ----
+
+    private void sendTouches(MotionEvent ev, int w, int h) {
+        Link l = link;
+        if (l == null || w <= 0 || h <= 0) return;
+        int action = ev.getActionMasked();
+        int lifted = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
+                ? ev.getActionIndex() : -1;
+        int n = action == MotionEvent.ACTION_CANCEL ? 0 : ev.getPointerCount();
+        int count = 0;
+        byte[] msg = new byte[4 + n * 5];
+        int o = 4;
+        for (int i = 0; i < n; i++) {
+            if (i == lifted) continue;
+            int x = clamp((int) (ev.getX(i) * 65535f / w));
+            int y = clamp((int) (ev.getY(i) * 65535f / h));
+            msg[o++] = (byte) ev.getPointerId(i);
+            msg[o++] = (byte) (x >> 8);
+            msg[o++] = (byte) x;
+            msg[o++] = (byte) (y >> 8);
+            msg[o++] = (byte) y;
+            count++;
+        }
+        int len = 1 + count * 5;
+        msg[0] = 1; // TOUCH
+        msg[1] = (byte) (len >> 8);
+        msg[2] = (byte) len;
+        msg[3] = (byte) count;
+        final int total = 3 + len;
+        sendHandler.post(() -> l.write(msg, total));
+    }
+
+    private static int clamp(int v) {
+        return v < 0 ? 0 : Math.min(v, 65535);
+    }
+
+    // ---- connection + decoder ----
+
+    private class Link extends Thread {
+        private final Surface target;
+        private volatile boolean stopped;
+        private volatile Socket socket;
+        private volatile OutputStream out;
+        private MediaCodec codec;
+        private Thread drain;
+
+        Link(Surface target) {
+            super("pc-link");
+            this.target = target;
+        }
+
+        void shutdown() {
+            stopped = true;
+            closeSocket();
+            interrupt();
+        }
+
+        private void closeSocket() {
+            Socket s = socket;
+            if (s != null) {
+                try { s.close(); } catch (IOException ignored) { }
+            }
+        }
+
+        void write(byte[] data, int len) {
+            OutputStream o = out;
+            if (o == null) return;
+            try {
+                o.write(data, 0, len);
+            } catch (IOException e) {
+                closeSocket(); // reader notices and reconnects
+            }
+        }
+
+        @Override
+        public void run() {
+            while (!stopped) {
+                try {
+                    session();
+                } catch (Exception e) {
+                    if (!stopped) Log.i(TAG, "link: " + e);
+                } finally {
+                    out = null;
+                    closeSocket();
+                    releaseCodec();
+                    if (!stopped) showStatus(true);
+                }
+                if (stopped) break;
+                try { Thread.sleep(1000); } catch (InterruptedException e) { break; }
+            }
+        }
+
+        private void session() throws IOException {
+            Socket s = new Socket();
+            socket = s;
+            s.setTcpNoDelay(true);
+            s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
+            // adb reverse accepts the connection even when the PC program is
+            // not running; we only know it is real once data arrives.
+            DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream(), 256 * 1024));
+            OutputStream o = s.getOutputStream();
+            o.write(hello());
+            o.flush();
+            out = o;
+
+            byte[] buf = new byte[512 * 1024];
+            while (!stopped) {
+                int type = in.readUnsignedByte();
+                int len = in.readInt();
+                if (len < 0 || len > 32 * 1024 * 1024) throw new IOException("bad length " + len);
+                if (buf.length < len) buf = new byte[len + 64 * 1024];
+                in.readFully(buf, 0, len);
+                if (type == 1 && len >= 4) {
+                    int w = ((buf[0] & 0xff) << 8) | (buf[1] & 0xff);
+                    int h = ((buf[2] & 0xff) << 8) | (buf[3] & 0xff);
+                    onVideoSize(w, h);
+                } else if (type == 2) {
+                    feed(buf, len);
+                }
+            }
+        }
+
+        private byte[] hello() {
+            int w, h;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
+                w = b.width();
+                h = b.height();
+            } else {
+                DisplayMetrics m = new DisplayMetrics();
+                getWindowManager().getDefaultDisplay().getRealMetrics(m);
+                w = m.widthPixels;
+                h = m.heightPixels;
+            }
+            int dpi = getResources().getDisplayMetrics().densityDpi;
+            return new byte[]{'T', 'D', 'S', 'P', 1,
+                    (byte) (w >> 8), (byte) w, (byte) (h >> 8), (byte) h, (byte) (dpi >> 8), (byte) dpi};
+        }
+
+        private void onVideoSize(int w, int h) {
+            if (w <= 0 || h <= 0) return;
+            releaseCodec(); // new size: start a fresh decoder
+            runOnUiThread(() -> {
+                videoW = w;
+                videoH = h;
+                layoutVideo();
+            });
+            pendingW = w;
+            pendingH = h;
+        }
+
+        private int pendingW, pendingH;
+
+        private void feed(byte[] data, int len) throws IOException {
+            if (codec == null) {
+                // Wait for a full picture: it carries the SPS and PPS the decoder needs.
+                byte[][] csd = findSpsPps(data, len);
+                if (csd == null) return;
+                startCodec(csd[0], csd[1]);
+            }
+            try {
+                int idx = codec.dequeueInputBuffer(100_000);
+                if (idx < 0) return; // decoder busy: drop this frame
+                ByteBuffer ib = codec.getInputBuffer(idx);
+                ib.clear();
+                ib.put(data, 0, len);
+                codec.queueInputBuffer(idx, 0, len, System.nanoTime() / 1000, 0);
+            } catch (IllegalStateException e) {
+                throw new IOException("decoder failed: " + e);
+            }
+        }
+
+        private void startCodec(byte[] sps, byte[] pps) throws IOException {
+            int w = pendingW > 0 ? pendingW : 1920, h = pendingH > 0 ? pendingH : 1080;
+            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+            f.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
+            f.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
+            f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(w * h, 1 << 20));
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0); // real-time
+            if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            MediaCodec c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            try {
+                c.configure(f, target, null, 0);
+            } catch (Exception e) {
+                // Some decoders refuse the low-latency key; try again without it.
+                f.removeKey(MediaFormat.KEY_LOW_LATENCY);
+                c.configure(f, target, null, 0);
+            }
+            c.start();
+            codec = c;
+            Log.i(TAG, "decoder " + c.getName() + " started " + w + "x" + h);
+            drain = new Thread(() -> drainLoop(c), "decoder-out");
+            drain.start();
+        }
+
+        private void drainLoop(MediaCodec c) {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean first = true;
+            try {
+                while (!stopped && codec == c) {
+                    int idx = c.dequeueOutputBuffer(info, 50_000);
+                    if (idx >= 0) {
+                        c.releaseOutputBuffer(idx, true); // draw it now
+                        if (first) {
+                            first = false;
+                            showStatus(false);
+                        }
+                    }
+                }
+            } catch (IllegalStateException ignored) {
+                // codec was released
+            }
+        }
+
+        private void releaseCodec() {
+            MediaCodec c = codec;
+            codec = null;
+            if (c != null) {
+                if (drain != null) {
+                    try { drain.join(500); } catch (InterruptedException ignored) { }
+                }
+                try { c.stop(); } catch (Exception ignored) { }
+                try { c.release(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    /**
+     * Finds the SPS (NAL type 7) and PPS (type 8) in an Annex-B access unit,
+     * each returned with a 4-byte start code. Null if either is missing.
+     */
+    static byte[][] findSpsPps(byte[] d, int len) {
+        byte[] sps = null, pps = null;
+        int i = 0;
+        int start = -1;
+        int type = -1;
+        while (i + 3 <= len) {
+            boolean sc3 = d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1;
+            if (sc3) {
+                int scStart = (i > 0 && d[i - 1] == 0) ? i - 1 : i;
+                if (start >= 0) {
+                    byte[] nal = cut(d, start, scStart);
+                    if (type == 7) sps = nal;
+                    if (type == 8) pps = nal;
+                }
+                start = i + 3;
+                type = start < len ? d[start] & 0x1f : -1;
+                i += 3;
+            } else {
+                i++;
+            }
+        }
+        if (start >= 0 && start < len) {
+            byte[] nal = cut(d, start, len);
+            if (type == 7) sps = nal;
+            if (type == 8) pps = nal;
+        }
+        return (sps != null && pps != null) ? new byte[][]{sps, pps} : null;
+    }
+
+    private static byte[] cut(byte[] d, int from, int to) {
+        byte[] r = new byte[4 + (to - from)];
+        r[3] = 1;
+        System.arraycopy(d, from, r, 4, to - from);
+        return r;
+    }
+}

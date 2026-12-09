@@ -1,0 +1,72 @@
+//! tablet-display: use an Android tablet, plugged in by USB, as a touch
+//! screen for this Linux (X11) desktop.
+//!
+//! Phase 1: mirror one monitor to the tablet; touches on the tablet act on
+//! that monitor.
+
+mod adb;
+mod config;
+mod display;
+mod session;
+mod touch;
+mod video;
+
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn log(msg: &str) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // Local time via libc, so the log matches the clock on the wall.
+    let t = now as libc::time_t;
+    // SAFETY: localtime_r writes into the tm we own.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    eprintln!("{:02}:{:02}:{:02} {msg}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+fn main() {
+    let cfg = match config::Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tablet-display: {e}");
+            std::process::exit(2);
+        }
+    };
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("tablet-display: DISPLAY is not set — start it from inside your desktop session");
+        std::process::exit(2);
+    }
+    let listener = match TcpListener::bind(("127.0.0.1", cfg.port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("tablet-display: port {} is busy ({e}) — is it already running?", cfg.port);
+            std::process::exit(1);
+        }
+    };
+    log(&format!(
+        "started: mode {}, output {}, {} fps, {} kbps, encoder {}, port {}",
+        cfg.mode, cfg.output, cfg.fps, cfg.bitrate_kbps, cfg.encoder, cfg.port
+    ));
+
+    let watch_cfg = cfg.clone();
+    std::thread::spawn(move || adb::watch(watch_cfg));
+
+    // Only one tablet session at a time: a new connection replaces the old one.
+    let current: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
+    for conn in listener.incoming() {
+        let Ok(stream) = conn else { continue };
+        if let Ok(mut cur) = current.lock() {
+            if let Some(old) = cur.take() {
+                let _ = old.shutdown(Shutdown::Both);
+            }
+            *cur = stream.try_clone().ok();
+        }
+        let cfg = cfg.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = session::run(&cfg, stream) {
+                log(&format!("session ended: {e}"));
+            }
+        });
+    }
+}

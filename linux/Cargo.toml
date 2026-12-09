@@ -1,0 +1,16 @@
+[package]
+name = "tablet-display"
+version = "0.1.0"
+edition = "2021"
+description = "Use an Android tablet, plugged in by USB, as a touch screen for a Linux X11 desktop"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,33 @@
+# Tablet Display settings. Change a line, then restart the program
+# (log out/in, or: pkill -x tablet-display; then start it from the menu or
+# run ~/.local/bin/tablet-display &).
+
+# Only "mirror" for now; "extend" comes in Phase 2.
+mode = mirror
+
+# Which monitor to show on the tablet: an xrandr name (HDMI-1, HDMI-2) or primary.
+output = primary
+
+# Smoothness vs. load: 30 is easy on the PC, 60 is smoother.
+fps = 30
+
+# Picture quality in kilobits per second. 8000 looks sharp for desktop work.
+bitrate_kbps = 8000
+
+# Video encoder: vaapi (Intel hardware, default), va (newer Intel hardware path), x264 (software).
+encoder = vaapi
+
+# Draw the mouse pointer into the picture.
+show_pointer = true
+
+# Only use this tablet (adb serial). Blank = any USB device that has the app.
+serial =
+
+# How touches act on the PC:
+#   mouse (default) - works in every program: tap = left click,
+#                     touch and drag = drag (windows, title bars, sliders),
+#                     hold still about half a second = right click,
+#                     two-finger drag = scroll.
+#   touch           - a real multi-touch screen, for touch-aware apps.
+#                     Note: Chrome/Electron title bars can't be dragged this way.
+touch_input = mouse
