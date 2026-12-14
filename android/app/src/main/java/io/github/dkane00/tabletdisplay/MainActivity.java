@@ -49,9 +49,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private LinearLayout status;
     private boolean settingsOpen;
     private boolean hintShown;
-    // Three-finger tap (opens Settings) tracking.
-    private boolean threeFingers;
-    private long gestureStart;
+    /** Three fingers: double tap = Settings, swipe = mirror another monitor. */
+    private ThreeFingerGesture threeFingers;
+    private Toast noteToast;
 
     private volatile Surface surface;
     private volatile Link link;
@@ -66,6 +66,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        float dp = getResources().getDisplayMetrics().density;
+        threeFingers = new ThreeFingerGesture(30 * dp, 80 * dp);
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -242,20 +245,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void sendTouches(MotionEvent ev, int w, int h) {
         int action = ev.getActionMasked();
-        // Three-finger tap = Settings. Once a third finger lands, tell the PC
-        // every finger lifted and keep this gesture to ourselves.
-        if (action == MotionEvent.ACTION_DOWN) {
-            threeFingers = false;
-            gestureStart = ev.getEventTime();
+        // Once a third finger lands, tell the PC every finger lifted and keep
+        // the rest of this gesture to ourselves.
+        if (action == MotionEvent.ACTION_DOWN) threeFingers.start(ev.getEventTime());
+        boolean wasThree = threeFingers.active();
+        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE) {
+            int count = ev.getPointerCount();
+            float x = 0, y = 0;
+            for (int i = 0; i < count; i++) {
+                x += ev.getX(i) / count;
+                y += ev.getY(i) / count;
+            }
+            onGesture(threeFingers.update(count, x, y));
         }
-        if (action == MotionEvent.ACTION_POINTER_DOWN && ev.getPointerCount() >= 3 && !threeFingers) {
-            threeFingers = true;
-            sendFingers(new byte[]{1, 0, 1, 0}, 4); // TOUCH, length 1, no fingers
-        }
-        if (threeFingers) {
-            if (action == MotionEvent.ACTION_UP && ev.getEventTime() - gestureStart < 800) openSettings();
+        if (threeFingers.active()) {
+            if (!wasThree) sendFingers(new byte[]{1, 0, 1, 0}, 4); // TOUCH, length 1, no fingers
+            if (action == MotionEvent.ACTION_UP) onGesture(threeFingers.end(ev.getEventTime()));
+            if (action == MotionEvent.ACTION_CANCEL) threeFingers.cancel();
             return;
         }
+        // An ordinary touch in between breaks up a double tap.
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) threeFingers.cancel();
         Link l = link;
         if (l == null || w <= 0 || h <= 0) return;
         int lifted = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
@@ -281,6 +291,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         msg[2] = (byte) len;
         msg[3] = (byte) count;
         sendFingers(msg, 3 + len);
+    }
+
+    private void onGesture(ThreeFingerGesture.Result result) {
+        switch (result) {
+            case DOUBLE_TAP:
+                openSettings();
+                break;
+            // Like turning a page: swiping left brings in the monitor on the right.
+            case SWIPE_LEFT:
+                sendFingers(new byte[]{2, 0, 1, 1}, 4); // SWITCH, length 1, next
+                break;
+            case SWIPE_RIGHT:
+                sendFingers(new byte[]{2, 0, 1, 0}, 4); // SWITCH, length 1, previous
+                break;
+            default:
+                break;
+        }
     }
 
     private void sendFingers(byte[] msg, int total) {
@@ -380,11 +407,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             new String(buf, 0, len, java.nio.charset.StandardCharsets.UTF_8));
                     runOnUiThread(() -> {
                         if (!note.isEmpty()) {
-                            Toast.makeText(MainActivity.this, note, Toast.LENGTH_LONG).show();
+                            if (noteToast != null) noteToast.cancel();
+                            noteToast = Toast.makeText(MainActivity.this, note, Toast.LENGTH_SHORT);
+                            noteToast.show();
                         } else if (!hintShown) {
                             hintShown = true;
                             Toast.makeText(MainActivity.this,
-                                    "Settings: press Back, or tap with three fingers", Toast.LENGTH_LONG).show();
+                                    "Settings: press Back, or double tap with three fingers", Toast.LENGTH_LONG).show();
                         }
                     });
                 }

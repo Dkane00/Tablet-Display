@@ -81,6 +81,43 @@ pub fn find_monitor(wanted: &str) -> Result<Monitor, String> {
     })
 }
 
+/// The monitor after (or before) `current`, going left to right and wrapping
+/// around. None if there is no other monitor to go to.
+pub fn neighbour<'a>(list: &'a [Monitor], current: &str, next: bool) -> Option<&'a Monitor> {
+    let mut order: Vec<&Monitor> = list.iter().collect();
+    order.sort_by_key(|m| (m.x, m.y));
+    let at = order.iter().position(|m| m.name == current)?;
+    let step = if next { 1 } else { order.len() - 1 };
+    let found = order[(at + step) % order.len()];
+    // Monitors showing the same area (cloned) look identical: nothing to switch.
+    (found.name != current).then_some(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mon(name: &str, x: i32) -> Monitor {
+        Monitor { name: name.into(), primary: false, w: 1920, h: 1080, x, y: 0, mm_w: 0, mm_h: 0 }
+    }
+
+    #[test]
+    fn neighbour_goes_left_to_right_and_wraps() {
+        let list = [mon("C", 3840), mon("A", 0), mon("B", 1920)];
+        let name = |cur, next| neighbour(&list, cur, next).map(|m| m.name.as_str());
+        assert_eq!(name("A", true), Some("B"));
+        assert_eq!(name("C", true), Some("A"));
+        assert_eq!(name("A", false), Some("C"));
+        assert_eq!(name("B", false), Some("A"));
+        assert_eq!(name("gone", true), None);
+    }
+
+    #[test]
+    fn neighbour_with_one_monitor_is_none() {
+        assert!(neighbour(&[mon("A", 0)], "A", true).is_none());
+    }
+}
+
 /// Tells X to send the touch device's whole surface to one monitor.
 /// The device takes a moment to show up in X after it is created, so retry.
 pub fn map_touch_to_output(device_name: &str, output: &str) -> Result<(), String> {

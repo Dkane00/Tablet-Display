@@ -489,6 +489,12 @@ impl TouchMouse {
         self.dev.flush()
     }
 
+    /// The monitor being shown changed size (scroll speed depends on it).
+    pub fn set_screen(&mut self, w: u32, h: u32) {
+        self.screen_w = w.max(1) as f64;
+        self.screen_h = h.max(1) as f64;
+    }
+
     fn reset_wheel(&mut self) {
         self.wheel_acc_x = 0;
         self.wheel_acc_y = 0;

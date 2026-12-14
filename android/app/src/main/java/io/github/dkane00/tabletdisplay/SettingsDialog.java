@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
@@ -25,6 +26,8 @@ import java.util.List;
 final class SettingsDialog {
     static final String PREFS = "settings";
     static final String INFO = "pc_info";
+    /** Which sections of this screen the user has opened or closed. */
+    private static final String SCREEN = "settings_screen";
     /** The settings the tablet may choose (same names as the PC's config file). */
     static final String[] KEYS = {"mode", "output", "extend_size", "extend_side", "touch_input"};
 
@@ -64,6 +67,10 @@ final class SettingsDialog {
                         : "Extend — not installed on the PC (setup/install-evdi.sh)", "extend");
         menus.add(mode);
 
+        menus.add(new Menu("touch_input", info.getString("pc.touch_input", ""))
+                .add("Mouse — tap = click, hold = right click, two fingers = scroll", "mouse")
+                .add("Touch — a real touch screen, for touch-aware apps", "touch"));
+
         Menu output = new Menu("output", info.getString("pc.output", ""))
                 .add("Main (primary) monitor", "primary");
         String monitors = info.getString("monitors", "");
@@ -87,12 +94,11 @@ final class SettingsDialog {
                 .add("Above", "above")
                 .add("Below", "below"));
 
-        menus.add(new Menu("touch_input", info.getString("pc.touch_input", ""))
-                .add("Mouse — tap = click, hold = right click, two fingers = scroll", "mouse")
-                .add("Touch — a real touch screen, for touch-aware apps", "touch"));
-
-        String[] titles = {"Mode", "Monitor to mirror (mirror mode)", "Size of the extra monitor (extend mode)",
-                "Where the extra monitor goes (extend mode)", "Touch style"};
+        // The section for the mode in use starts open, until the user says otherwise.
+        String using = info.getString("mode", "mirror");
+        SharedPreferences screen = a.getSharedPreferences(SCREEN, Activity.MODE_PRIVATE);
+        String[] titles = {"Mode", "Touch style (both modes)", "Monitor to mirror",
+                "Size of the extra monitor", "Where the extra monitor goes"};
 
         float dp = a.getResources().getDisplayMetrics().density;
         LinearLayout list = new LinearLayout(a);
@@ -100,14 +106,30 @@ final class SettingsDialog {
         int pad = (int) (20 * dp);
         list.setPadding(pad, (int) (8 * dp), pad, 0);
 
+        // What the PC is doing right now goes first.
+        String note = info.getString("in_use", "");
+        if (!note.isEmpty()) {
+            TextView t = new TextView(a);
+            t.setText(note);
+            t.setTextSize(14);
+            t.setPadding(0, 0, 0, 0);
+            list.addView(t);
+        }
+        LinearLayout into = list; // where the next menu goes: the screen or a section
         for (int i = 0; i < menus.size(); i++) {
             Menu m = menus.get(i);
+            if (m.key.equals("output")) {
+                into = addSection(a, list, screen, "Mirror mode", "open_mirror", using.equals("mirror"));
+                addTip(a, into, "Swipe left or right with three fingers to show the next monitor.");
+            } else if (m.key.equals("extend_size")) {
+                into = addSection(a, list, screen, "Extend mode", "open_extend", using.equals("extend"));
+            }
             TextView t = new TextView(a);
             t.setText(titles[i]);
             t.setTypeface(Typeface.DEFAULT_BOLD);
             t.setTextSize(16);
             t.setPadding(0, (int) (14 * dp), 0, (int) (2 * dp));
-            list.addView(t);
+            into.addView(t);
 
             Spinner sp = new Spinner(a, Spinner.MODE_DROPDOWN);
             ArrayAdapter<String> ad = new ArrayAdapter<>(a, android.R.layout.simple_spinner_item, m.labels);
@@ -123,20 +145,13 @@ final class SettingsDialog {
             }
             sp.setSelection(at);
             m.spinner = sp;
-            list.addView(sp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            into.addView(sp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        String note = info.getString("in_use", "");
-        if (!note.isEmpty()) {
-            TextView t = new TextView(a);
-            t.setText(note);
-            t.setTextSize(14);
-            t.setPadding(0, (int) (16 * dp), 0, 0);
-            list.addView(t);
-        }
+        addDivider(a, list);
         TextView hint = new TextView(a);
-        hint.setText("Open this screen with Back or a three-finger tap. Saving reconnects in a moment.");
+        hint.setText("Open this screen with Back or a three-finger double tap. Saving reconnects in a moment.");
         hint.setTextSize(13);
         hint.setAlpha(0.7f);
         hint.setPadding(0, (int) (16 * dp), 0, (int) (8 * dp));
@@ -160,6 +175,60 @@ final class SettingsDialog {
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Close app", (d, w) -> onExit.run())
                 .show();
+    }
+
+    /**
+     * A line, a heading that opens and closes the section when tapped, and the
+     * section itself (returned). A tap is remembered under "key", even if the
+     * screen is then cancelled.
+     */
+    private static LinearLayout addSection(Activity a, LinearLayout list, SharedPreferences screen,
+            String name, String key, boolean openByDefault) {
+        addDivider(a, list);
+        float dp = a.getResources().getDisplayMetrics().density;
+        TextView heading = new TextView(a);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setTextSize(20);
+        heading.setPadding(0, (int) (12 * dp), 0, (int) (8 * dp));
+        heading.setMinHeight((int) (48 * dp)); // easy to hit with a finger
+        list.addView(heading, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout body = new LinearLayout(a);
+        body.setOrientation(LinearLayout.VERTICAL);
+        list.addView(body);
+
+        boolean open = screen.getBoolean(key, openByDefault);
+        showSection(heading, body, name, open);
+        heading.setOnClickListener(v -> {
+            boolean nowOpen = body.getVisibility() != View.VISIBLE;
+            showSection(heading, body, name, nowOpen);
+            screen.edit().putBoolean(key, nowOpen).apply();
+        });
+        return body;
+    }
+
+    private static void showSection(TextView heading, View body, String name, boolean open) {
+        heading.setText((open ? "▼  " : "▶  ") + name);
+        body.setVisibility(open ? View.VISIBLE : View.GONE);
+    }
+
+    private static void addTip(Activity a, LinearLayout list, String text) {
+        TextView tip = new TextView(a);
+        tip.setText(text);
+        tip.setTextSize(13);
+        tip.setAlpha(0.7f);
+        list.addView(tip);
+    }
+
+    private static void addDivider(Activity a, LinearLayout list) {
+        float dp = a.getResources().getDisplayMetrics().density;
+        View line = new View(a);
+        line.setBackgroundColor(0x66888888);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, (int) dp));
+        lp.topMargin = (int) (16 * dp);
+        list.addView(line, lp);
     }
 
     /** The tablet's choices as "key=value" lines for the PC (empty = PC setting). */
@@ -186,6 +255,14 @@ final class SettingsDialog {
         }
         e.putString("in_use", inUse.toString());
         e.apply();
+        // The monitor was changed by swiping: remember it like a menu choice.
+        String swipedTo = "";
+        for (String line : text.split("\n")) {
+            if (line.startsWith("switched=")) swipedTo = line.substring("switched=".length()).trim();
+        }
+        if (!swipedTo.isEmpty()) {
+            a.getSharedPreferences(PREFS, Activity.MODE_PRIVATE).edit().putString("output", swipedTo).apply();
+        }
         return note;
     }
 

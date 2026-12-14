@@ -7,7 +7,9 @@
 #   KNOWN ISSUE (2026-12-09): extend mode works but makes the whole PC feel
 #   sluggish (X falls ~200 ms behind on input). Mirror mode is recommended.
 # The tablet app can override mode, output, extend size/side and touch style
-# in its own Settings screen (Back, or a three-finger tap).
+# in its own Settings screen (Back, or a three-finger double tap).
+# In mirror mode, a three-finger swipe left or right on the tablet shows the
+# next monitor.
 mode = mirror
 
 # Mirror mode: which monitor to show on the tablet: an xrandr name (HDMI-1, HDMI-2) or primary.

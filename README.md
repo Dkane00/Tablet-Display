@@ -17,5 +17,7 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
 ## Settings
 
 The PC's settings file is `~/.config/tablet-display/config`. The tablet app has its own
-Settings screen (press Back, or tap with three fingers) for mode, which monitor to mirror,
+Settings screen (press Back, or double tap with three fingers) for mode, which monitor to mirror,
 extend size and side, and touch style. Each one can stay on "PC setting".
+In mirror mode, swipe left or right with three fingers to show the next monitor; the
+tablet remembers it as its "monitor to mirror" choice.

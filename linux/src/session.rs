@@ -8,11 +8,14 @@
 //!       type 1 TOUCH: count u8, then count × (pointer id u8, x u16, y u16)
 //!                     x/y are 0..65535 across the video picture; the list is
 //!                     every finger on the glass right now (empty = all lifted)
+//!       type 2 SWITCH: u8, mirror mode: show the next monitor to the right (1)
+//!                     or to the left (0)
 //!   PC → tablet:        type u8, length u32, payload
 //!       type 1 CONFIG: video width u16, height u16
 //!       type 2 FRAME:  one H.264 access unit, Annex-B byte stream
 //!       type 3 INFO:   UTF-8 "key=value" lines: the PC's monitors, the settings
-//!                      in use, and the PC's own settings (keys starting "pc.")
+//!                      in use, and the PC's own settings (keys starting "pc.").
+//!                      Sent again after a SWITCH, with "switched=<monitor>".
 
 use crate::config::{Config, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
 use crate::touch::{Finger, InputDevice, TouchMouse, TouchScreen};
@@ -26,6 +29,7 @@ use std::time::{Duration, Instant};
 const MAGIC: &[u8; 4] = b"TDSP";
 const MAX_VERSION: u8 = 2;
 const IN_TOUCH: u8 = 1;
+const IN_SWITCH: u8 = 2;
 const OUT_CONFIG: u8 = 1;
 const OUT_FRAME: u8 = 2;
 const OUT_INFO: u8 = 3;
@@ -43,6 +47,21 @@ fn send(w: &mut TcpStream, buf: &mut Vec<u8>, kind: u8, payload: &[u8]) -> std::
     buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     buf.extend_from_slice(payload);
     w.write_all(buf)
+}
+
+/// The INFO message: the PC's monitors, the settings in use for `shown`, and
+/// the PC's own settings.
+fn info_text(pc_cfg: &Config, cfg: &Config, monitors: &[display::Monitor], shown: &str, note: &str) -> String {
+    let mut info = String::new();
+    let list: Vec<String> = monitors.iter().map(|m| format!("{} {}x{}", m.name, m.w, m.h)).collect();
+    info.push_str(&format!("monitors={}\n", list.join(",")));
+    info.push_str(&format!("extend_available={}\n", evdi::available() as u8));
+    info.push_str(&format!("note={}\n", note.replace('\n', " ")));
+    for k in crate::config::TABLET_KEYS {
+        let v = if *k == "output" && cfg.mode == "mirror" { shown.to_string() } else { cfg.get(k) };
+        info.push_str(&format!("{k}={v}\npc.{k}={}\n", pc_cfg.get(k)));
+    }
+    info
 }
 
 pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
@@ -121,15 +140,9 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         mon
     };
 
-    let mut info = String::new();
-    let list: Vec<String> = real_monitors.iter().map(|m| format!("{} {}x{}", m.name, m.w, m.h)).collect();
-    info.push_str(&format!("monitors={}\n", list.join(",")));
-    info.push_str(&format!("extend_available={}\n", evdi::available() as u8));
-    info.push_str(&format!("note={}\n", note.replace('\n', " ")));
-    for k in crate::config::TABLET_KEYS {
-        let v = if *k == "output" && cfg.mode == "mirror" { mon.name.clone() } else { cfg.get(k) };
-        info.push_str(&format!("{k}={v}\npc.{k}={}\n", pc_cfg.get(k)));
-    }
+    let info = info_text(pc_cfg, cfg, &real_monitors, &mon.name, &note);
+    // The monitor on the tablet. A SWITCH from the tablet changes it (mirror).
+    let shown = Arc::new(Mutex::new(mon.clone()));
 
     let (made, dev_name) = if cfg.touch_input == "touch" {
         (TouchScreen::create(TOUCH_DEVICE_NAME, mon.mm_w, mon.mm_h).map(InputDevice::Touch), TOUCH_DEVICE_NAME)
@@ -176,14 +189,20 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     // Keep touch aimed at the right place if monitors are moved around.
     // (xrandr --current only: cheap, X does not re-read the monitors.)
     if let Some(dev) = mapped_device {
-        let (closing3, name, mut geo) = (closing.clone(), mon.name.clone(), (mon.x, mon.y, mon.w, mon.h));
+        let (closing3, shown3) = (closing.clone(), shown.clone());
+        let mut last = (mon.name.clone(), mon.x, mon.y, mon.w, mon.h);
         std::thread::spawn(move || {
             while !closing3.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(3));
+                let Ok(name) = shown3.lock().map(|m| m.name.clone()) else { break };
                 if let Ok(m) = display::find_monitor(&name) {
-                    if (m.x, m.y, m.w, m.h) != geo {
-                        geo = (m.x, m.y, m.w, m.h);
-                        log(&format!("{name} moved to {}x{}+{}+{}; re-aiming touch", m.w, m.h, m.x, m.y));
+                    let now = (m.name, m.x, m.y, m.w, m.h);
+                    if now != last {
+                        // (After a SWITCH the touch is already aimed; this is harmless.)
+                        if now.0 == last.0 {
+                            log(&format!("{name} moved to {}x{}+{}+{}; re-aiming touch", now.3, now.4, now.1, now.2));
+                        }
+                        last = now;
                         let _ = display::map_touch_to_output(dev, &name);
                     }
                 }
@@ -195,6 +214,7 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     // (mirror: the screen layout changed; extend: the picture size changed),
     // start it again instead of hanging up.
     let (child2, closing2, cfg2) = (child.clone(), closing.clone(), cfg.clone());
+    let (shown2, pc_cfg2) = (shown.clone(), pc_cfg.clone());
     let video_thread = std::thread::spawn(move || {
         let mut frames = first_frames;
         let mut size = first_size;
@@ -203,6 +223,34 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         let mut count: u64 = 0;
         let mut restarts: Vec<Instant> = Vec::new();
         let why = loop {
+            // Did the tablet ask for another monitor?
+            let switch = match (&src, shown2.lock()) {
+                (video::Source::Screen(cur), Ok(m)) if m.name != cur.name => Some(m.clone()),
+                _ => None,
+            };
+            if let Some(m) = switch {
+                let note = format!("Showing {}", m.name);
+                let monitors = display::monitors().unwrap_or_default();
+                let mut info = info_text(&pc_cfg2, &cfg2, &monitors, &m.name, &note);
+                info.push_str(&format!("switched={}\n", m.name));
+                src = video::Source::Screen(m);
+                match video::start(&cfg2, &src) {
+                    Ok((c, f, new_size)) => {
+                        if let Ok(mut old) = child2.lock() {
+                            video::stop(&mut old);
+                            *old = c;
+                        }
+                        frames = f;
+                        if send(&mut writer, &mut buf, OUT_INFO, info.as_bytes()).is_err()
+                            || (new_size != size && send(&mut writer, &mut buf, OUT_CONFIG, &size_msg(new_size)).is_err())
+                        {
+                            break "tablet went away".to_string();
+                        }
+                        size = new_size;
+                    }
+                    Err(e) => break e,
+                }
+            }
             match video::next_frame(&mut frames, &mut frame) {
                 Ok(true) => {
                     if let Err(e) = send(&mut writer, &mut buf, OUT_FRAME, &frame) {
@@ -289,6 +337,23 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                 if let Some(t) = touch.as_mut() {
                     if let Err(e) = t.apply(&fingers) {
                         log(&format!("touch write failed: {e}"));
+                    }
+                }
+            } else if kind == IN_SWITCH && len >= 1 && pictures.is_none() {
+                let list = display::monitors().unwrap_or_default();
+                let cur = shown.lock().map(|m| m.name.clone()).unwrap_or_default();
+                if let Some(m) = display::neighbour(&list, &cur, payload[0] != 0) {
+                    log(&format!("tablet switched to {} {}x{}+{}+{}", m.name, m.w, m.h, m.x, m.y));
+                    if let Ok(mut s) = shown.lock() {
+                        *s = m.clone();
+                    }
+                    if let Some(InputDevice::Mouse(mouse)) = touch.as_mut() {
+                        mouse.set_screen(m.w, m.h);
+                    }
+                    if let Some(dev) = mapped_device {
+                        if let Err(e) = display::map_touch_to_output(dev, &m.name) {
+                            log(&format!("touch: {e}"));
+                        }
                     }
                 }
             } // unknown message types are skipped, so newer apps still work
