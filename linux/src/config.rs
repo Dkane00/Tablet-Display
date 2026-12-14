@@ -13,6 +13,8 @@ pub struct Config {
     pub web_url: String,
     /// Web mode: more ports of this machine that the page links to.
     pub web_ports: Vec<u16>,
+    /// Also use a tablet paired over wireless debugging.
+    pub wifi: bool,
     /// Monitor to mirror: an xrandr name like HDMI-1, or "primary".
     pub output: String,
     pub fps: u32,
@@ -55,6 +57,7 @@ impl Default for Config {
             mode: "mirror".into(),
             web_url: "http://localhost/".into(),
             web_ports: Vec::new(),
+            wifi: false,
             output: "primary".into(),
             fps: 30,
             bitrate_kbps: 8000,
@@ -136,6 +139,7 @@ impl Config {
                 }
                 self.web_url = v.into()
             }
+            "wifi" => self.wifi = matches!(v, "true" | "yes" | "1" | "on"),
             "web_ports" => {
                 let ports = v.split(',').map(str::trim).filter(|p| !p.is_empty());
                 self.web_ports = ports
@@ -247,6 +251,7 @@ fn print_help() {
          or web (show a web page, no desktop needed)\n  \
          --web-url A        web mode: the page to show (default http://localhost/)\n  \
          --web-ports P,P    web mode: more ports the page links to\n  \
+         --wifi B           also use a tablet paired over wireless debugging\n  \
          --keyboard K       auto (tablet keyboard opens on text fields) or manual\n  \
          --output NAME      monitor to mirror (xrandr name, or primary)\n  \
          --extend-method M  split (half of an output) or evdi (virtual monitor)\n  \

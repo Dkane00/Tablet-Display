@@ -34,6 +34,9 @@ Only a machine whose own config says `mode = web` does this; a desktop PC shows 
 The address can be changed on the tablet (tap it in the bar at the top). `localhost` and that
 machine's name go over USB; other addresses use the tablet's own network.
 
+If the tablet won't connect over USB (a Raspberry Pi 4 and a Tab S6 Lite don't), install with
+`WIFI=yes` and pair once with `adb pair` on that machine. Both must be on the same network.
+
 ## Settings
 
 The PC's settings file is `~/.config/tablet-display/config`. The tablet app has its own

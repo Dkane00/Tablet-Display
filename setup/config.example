@@ -14,6 +14,7 @@ mode = mirror
 # (see setup/install-web.sh). Then only these two settings matter:
 # web_url = http://localhost/
 # web_ports = 2222          # more ports the page links to
+# wifi = yes                # also use a tablet paired over wireless debugging
 
 # Mirror mode: which monitor to show on the tablet: an xrandr name (HDMI-1, HDMI-2) or primary.
 output = primary
