@@ -127,10 +127,12 @@ pub fn tunnel(cfg: &Config, tablet_port: u16, here: u16) -> Result<(), String> {
     done.then_some(()).ok_or("no tablet with the app is connected".into())
 }
 
-/// Runs forever. Each USB device is checked once when it appears; unplugging
-/// and plugging back in starts it again.
+/// Runs forever. A tablet is set up once when it appears; unplugging and
+/// plugging back in starts it again. A device without the app is looked at
+/// again every few rounds, so the app can be installed while it is plugged in.
 pub fn watch(cfg: Config) {
     let mut seen: HashSet<String> = HashSet::new();
+    let mut without_app: HashSet<String> = HashSet::new();
     let mut warned = false;
     let mut wifi_warned = false;
     let mut round = 0u32;
@@ -144,13 +146,17 @@ pub fn watch(cfg: Config) {
                 }
             }
         }
+        if round % 5 == 0 {
+            without_app.clear();
+        }
         round = round.wrapping_add(1);
         match usb_devices(&cfg) {
             Some(now) => {
                 warned = false;
                 seen.retain(|s| now.contains(s));
+                without_app.retain(|s| now.contains(s));
                 for serial in now {
-                    if seen.contains(&serial) {
+                    if seen.contains(&serial) || without_app.contains(&serial) {
                         continue;
                     }
                     match connect_tablet(&cfg, &serial) {
@@ -160,7 +166,7 @@ pub fn watch(cfg: Config) {
                             seen.insert(serial);
                         }
                         Ok(false) => {
-                            seen.insert(serial); // not a tablet with our app
+                            without_app.insert(serial); // not a tablet with our app
                         }
                         Err(e) => log(&format!("tablet {serial}: {e} (will retry)")),
                     }

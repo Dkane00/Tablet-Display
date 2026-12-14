@@ -247,10 +247,22 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     let child = Arc::new(Mutex::new(first_child));
     let closing = Arc::new(AtomicBool::new(false));
 
-    let mut writer = stream.try_clone().map_err(io)?;
     let mut buf = Vec::with_capacity(256 * 1024);
-    send(&mut writer, &mut buf, OUT_INFO, info.as_bytes()).map_err(io)?;
-    send(&mut writer, &mut buf, OUT_CONFIG, &size_msg(first_size)).map_err(io)?;
+    let greeted = stream.try_clone().and_then(|mut writer| {
+        send(&mut writer, &mut buf, OUT_INFO, info.as_bytes())?;
+        send(&mut writer, &mut buf, OUT_CONFIG, &size_msg(first_size))?;
+        Ok(writer)
+    });
+    let mut writer = match greeted {
+        Ok(w) => w,
+        Err(e) => {
+            // The tablet left already: don't leave the encoder behind.
+            if let Ok(mut c) = child.lock() {
+                video::stop(&mut c);
+            }
+            return Err(io(e));
+        }
+    };
 
     // Keep touch aimed at the right place if monitors are moved around.
     // (xrandr --current only: cheap, X does not re-read the monitors.)
