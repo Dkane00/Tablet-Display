@@ -1,5 +1,5 @@
 //! tablet-display: use an Android tablet, plugged in by USB, as a touch
-//! screen for this Linux (X11) desktop.
+//! screen for this Linux desktop (X11; Wayland is written but untested).
 //!
 //! Mirror mode copies one monitor to the tablet; extend mode adds the tablet
 //! as an extra monitor (via evdi). Touches act on the monitor shown.
@@ -14,6 +14,7 @@ mod pointer;
 mod split;
 mod touch;
 mod video;
+mod wayland;
 mod web;
 
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -38,7 +39,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if cfg.mode != "web" && std::env::var_os("DISPLAY").is_none() {
+    if cfg.mode != "web" && std::env::var_os("DISPLAY").is_none() && !wayland::active() {
         eprintln!("tablet-display: DISPLAY is not set — start it from inside your desktop session");
         std::process::exit(2);
     }

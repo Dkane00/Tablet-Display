@@ -24,6 +24,21 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
     was killed.
 - `extend_method = evdi` is the older virtual monitor. It made the whole PC lag badly here.
 
+## Wayland (untested)
+
+Written without a Wayland system to try it on, so expect problems. It should work on desktops with
+a screen-sharing portal (GNOME, KDE, and wlroots ones with `xdg-desktop-portal-wlr`).
+
+- Needs `python3-gi`, `gir1.2-gtk-3.0` and GStreamer's PipeWire plugin (`gstreamer1.0-pipewire`),
+  besides the usual packages.
+- The desktop asks on the PC's screen which screen to share, usually only the first time. To be
+  asked again, delete `~/.local/state/tablet-display-*.portal-token-*`. If you cancel the
+  question, press Save in the tablet's Settings to be asked again.
+- Mirror mode shares the screen you pick. Extend mode asks the desktop for a virtual screen
+  (GNOME and KDE may offer one); otherwise it mirrors.
+- Touch works as a mouse only, and the tablet's keyboard opens with the three-finger swipe up,
+  not by itself. Swiping between monitors does nothing.
+
 ## Web page mode
 
 For a machine with no desktop, such as a Raspberry Pi running a dashboard. The tablet shows a

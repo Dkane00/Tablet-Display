@@ -24,7 +24,7 @@
 
 use crate::config::{Config, KEYBOARD_DEVICE_NAME, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
 use crate::touch::{Finger, InputDevice, Keyboard, Tap, TouchMouse, TouchScreen};
-use crate::{display, evdi, log, pointer, split, video};
+use crate::{display, evdi, log, pointer, split, video, wayland};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -103,8 +103,10 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         stream.set_read_timeout(None).map_err(io)?;
         return crate::web::run(pc_cfg, &eff, stream);
     }
+    // Wayland (untested): the desktop chooses and shares the screen; see wayland.rs.
+    let on_wayland = wayland::active();
     // The PC's real monitors (before any virtual one), for the tablet's menu.
-    let real_monitors = display::monitors().unwrap_or_default();
+    let real_monitors = if on_wayland { Vec::new() } else { display::monitors().unwrap_or_default() };
     let tw = u16::from_be_bytes([hello[5], hello[6]]) as u32;
     let th = u16::from_be_bytes([hello[7], hello[8]]) as u32;
     let dpi = (u16::from_be_bytes([hello[9], hello[10]]) as u32).max(80);
@@ -119,7 +121,24 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     // Anything that can't be done falls back to mirroring, with a note for the tablet.
     let mut note = String::new();
     let mut started = None;
-    if eff.mode == "extend" && eff.extend_method == "split" {
+    let mut capture = None;
+    if on_wayland {
+        let mut virtual_size = None;
+        if eff.mode == "extend" {
+            if wayland::can_extend() {
+                virtual_size = Some(extend_size(&eff, tw, th));
+            } else {
+                log("extend mode: this desktop offers no virtual screen; mirroring instead");
+                note = "Extend mode is not available on this desktop. Showing a mirror instead.".into();
+                eff.mode = "mirror".into();
+            }
+        }
+        if eff.touch_input == "touch" {
+            log("touch style: only mouse style works on Wayland");
+            eff.touch_input = "mouse".into();
+        }
+        capture = Some(wayland::Capture { virtual_size, geometry: Arc::new(Mutex::new(None)) });
+    } else if eff.mode == "extend" && eff.extend_method == "split" {
         match split::start(&eff) {
             Ok(made) => halved = Some(made),
             Err(e) => {
@@ -140,7 +159,12 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         }
     }
     let cfg = &eff;
-    let mon = if let Some((vm, name, mon, dog, slot)) = started {
+    let mon = if let Some(c) = &capture {
+        let (w, h) = c.virtual_size.unwrap_or((tw, th));
+        log(&format!("tablet connected ({tw}x{th}); Wayland screen sharing (untested)"));
+        // A stand-in: only its size (for scroll speed) is used on Wayland.
+        display::Monitor { name: "wayland".into(), primary: false, w, h, x: 0, y: 0, mm_w: 1, mm_h: 1 }
+    } else if let Some((vm, name, mon, dog, slot)) = started {
         extra = Some((vm, name, dog));
         pictures = Some(slot);
         log(&format!(
@@ -179,6 +203,7 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     };
     let mut mapped_device: Option<&'static str> = None;
     let mut touch = match made {
+        Ok(t) if on_wayland => Some(t), // no xinput: fingers are aimed below
         Ok(t) => {
             mapped_device = Some(dev_name);
             let out = mon.name.clone();
@@ -204,7 +229,7 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         .ok();
     // Opening the tablet's keyboard by itself: watch for the pointer turning into
     // an I-beam after a tap.
-    let watch = (cfg.keyboard == "auto" && keyboard.is_some() && touch.is_some()).then(pointer::Watch::open);
+    let watch = (!on_wayland && cfg.keyboard == "auto" && keyboard.is_some() && touch.is_some()).then(pointer::Watch::open);
     let mut watch = watch.and_then(|w| w.map_err(|e| log(&format!("keyboard will not open by itself: {e}"))).ok());
     // A show (2) or hide (1) message waiting to go out with the video.
     let ask = Arc::new(AtomicU8::new(0));
@@ -212,9 +237,11 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
 
     // Extend: the tablet's picture is the copy evdi hands us. Mirror: capture
     // that monitor's part of the X screen.
-    let source = match &pictures {
-        Some(slot) => video::Source::Frames(slot.clone()),
-        None => video::Source::Screen(mon.clone()),
+    let aim = capture.as_ref().map(|c| c.geometry.clone());
+    let source = match (capture, &pictures) {
+        (Some(c), _) => video::Source::Wayland(c),
+        (None, Some(slot)) => video::Source::Frames(slot.clone()),
+        (None, None) => video::Source::Screen(mon.clone()),
     };
     let (first_child, first_frames, first_size) = video::start(cfg, &source)?;
     let child = Arc::new(Mutex::new(first_child));
@@ -322,7 +349,7 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                 log(&format!("screen layout changed; restarting video for {} {}x{}+{}+{}", m.name, m.w, m.h, m.x, m.y));
                 src = video::Source::Screen(m);
             } else {
-                log("virtual monitor picture changed size; restarting video");
+                log("the picture stopped or changed size; restarting video");
             }
             match video::start(&cfg2, &src) {
                 Ok((c, f, new_size)) => {
@@ -383,6 +410,9 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                         y: u16::from_be_bytes([payload[o + 3], payload[o + 4]]),
                     });
                 }
+                if let Some(g) = aim.as_ref().and_then(|a| a.lock().ok().and_then(|g| *g)) {
+                    g.aim(&mut fingers);
+                }
                 if let Some(t) = touch.as_mut() {
                     if let Err(e) = t.apply(&fingers) {
                         log(&format!("touch write failed: {e}"));
@@ -400,7 +430,7 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                         Err(e) => log(&format!("keyboard write failed: {e}")),
                     }
                 }
-            } else if kind == IN_SWITCH && len >= 1 && pictures.is_none() && halved.is_none() {
+            } else if kind == IN_SWITCH && len >= 1 && !on_wayland && pictures.is_none() && halved.is_none() {
                 let list = display::monitors().unwrap_or_default();
                 let cur = shown.lock().map(|m| m.name.clone()).unwrap_or_default();
                 if let Some(m) = display::neighbour(&list, &cur, payload[0] != 0) {
