@@ -49,6 +49,10 @@ how to use it.
 Running the script again is safe: it updates the program and keeps your settings file. Update the
 PC program and the app together: the PC turns away an app that is too old.
 
+The [release APK](https://github.com/Dkane00/Tablet-Display/releases/latest) is signed with the project's key,
+and an app you build yourself is not. To change from one to the other, uninstall the app first
+(this forgets its settings).
+
 ## If something goes wrong
 
 - **A package is not found (Ubuntu):** enable the `universe` and `multiverse` repositories.

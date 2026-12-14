@@ -8,7 +8,9 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
 
 ## Install
 
-On Linux Mint or Ubuntu: `sh setup/install-linux.sh`. See [docs/INSTALL.md](docs/INSTALL.md). How to use it: [docs/USER_MANUAL.md](docs/USER_MANUAL.md).
+On Linux Mint or Ubuntu: `sh setup/install-linux.sh`. To use the signed app from the
+[latest release](https://github.com/Dkane00/Tablet-Display/releases/latest) instead of building it, add
+`--apk tablet-display-1.0.0.apk`. See [docs/INSTALL.md](docs/INSTALL.md). How to use it: [docs/USER_MANUAL.md](docs/USER_MANUAL.md).
 
 ## Status (2026-12-14)
 
