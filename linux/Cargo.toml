@@ -3,7 +3,7 @@ name = "tablet-display"
 version = "0.1.0"
 edition = "2021"
 description = "Use an Android tablet, plugged in by USB, as a touch screen for a Linux X11 desktop"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [dependencies]
 libc = "0.2"

@@ -6,6 +6,10 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
 - `android/` — the tablet app (Java). Build with `JAVA_HOME=$HOME/tools/jdk17 ./gradlew assembleDebug`.
 - `setup/` — install scripts and the example settings file.
 
+## Install
+
+On Linux Mint or Ubuntu: `sh setup/install-linux.sh`. See [docs/INSTALL.md](docs/INSTALL.md). How to use it: [docs/USER_MANUAL.md](docs/USER_MANUAL.md).
+
 ## Status (2026-12-14)
 
 - **Mirror mode: works well.** Touch works as a mouse (default) or as a real touch screen.
@@ -59,3 +63,10 @@ Settings screen (press Back, or double tap with three fingers) for mode, which m
 extend size and side, and touch style. Each one can stay on "PC setting".
 In mirror mode, swipe left or right with three fingers to show the next monitor; the
 tablet remembers it as its "monitor to mirror" choice.
+
+## License
+
+Copyright (C) 2026 David
+
+Tablet Display is free software under the GNU General Public License, version 3. It comes with no
+warranty. See [LICENSE](LICENSE).
