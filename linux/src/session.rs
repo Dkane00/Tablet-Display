@@ -19,7 +19,7 @@
 
 use crate::config::{Config, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
 use crate::touch::{Finger, InputDevice, TouchMouse, TouchScreen};
-use crate::{display, evdi, log, video};
+use crate::{display, evdi, log, split, video};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +55,7 @@ fn info_text(pc_cfg: &Config, cfg: &Config, monitors: &[display::Monitor], shown
     let mut info = String::new();
     let list: Vec<String> = monitors.iter().map(|m| format!("{} {}x{}", m.name, m.w, m.h)).collect();
     info.push_str(&format!("monitors={}\n", list.join(",")));
-    info.push_str(&format!("extend_available={}\n", evdi::available() as u8));
+    info.push_str(&format!("extend_available={}\n", (cfg.extend_method == "split" || evdi::available()) as u8));
     info.push_str(&format!("note={}\n", note.replace('\n', " ")));
     for k in crate::config::TABLET_KEYS {
         let v = if *k == "output" && cfg.mode == "mirror" { shown.to_string() } else { cfg.get(k) };
@@ -97,13 +97,25 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     let dpi = (u16::from_be_bytes([hello[9], hello[10]]) as u32).max(80);
     stream.set_read_timeout(None).map_err(io)?;
 
+    // Extend by splitting: dropped last (declared first), which puts the
+    // output back however this session ends.
+    let mut halved: Option<(split::Split, display::Monitor)> = None;
     // In extend mode this holds the virtual monitor; dropping it unplugs it.
     let mut extra: Option<(evdi::VirtualMonitor, String, Watchdog)> = None;
     let mut pictures: Option<Arc<video::FrameSlot>> = None;
     // Anything that can't be done falls back to mirroring, with a note for the tablet.
     let mut note = String::new();
     let mut started = None;
-    if eff.mode == "extend" {
+    if eff.mode == "extend" && eff.extend_method == "split" {
+        match split::start(&eff) {
+            Ok(made) => halved = Some(made),
+            Err(e) => {
+                log(&format!("extend mode could not start ({e}); mirroring instead"));
+                note = format!("Extend mode could not start: {e}. Showing a mirror instead.");
+                eff.mode = "mirror".into();
+            }
+        }
+    } else if eff.mode == "extend" {
         let slot = video::FrameSlot::new();
         match extend(&eff, tw, th, dpi, slot.clone()) {
             Ok((vm, name, mon, dog)) => started = Some((vm, name, mon, dog, slot)),
@@ -123,6 +135,9 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
             mon.name, mon.w, mon.h, mon.x, mon.y
         ));
         mon
+    } else if let Some((_, mon)) = &halved {
+        log(&format!("tablet connected ({tw}x{th}); extended desktop: {}x{}+{}+{}", mon.w, mon.h, mon.x, mon.y));
+        mon.clone()
     } else {
         let mon = match display::find_monitor(&cfg.output) {
             Ok(m) => m,
@@ -190,13 +205,16 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     // (xrandr --current only: cheap, X does not re-read the monitors.)
     if let Some(dev) = mapped_device {
         let (closing3, shown3) = (closing.clone(), shown.clone());
-        let mut last = (mon.name.clone(), mon.x, mon.y, mon.w, mon.h);
+        // Aiming at half an output also depends on the size of the whole screen.
+        let whole = |name: &str| (name == split::MONITOR).then(display::screen_size).flatten();
+        let mut last = (mon.name.clone(), mon.x, mon.y, mon.w, mon.h, whole(&mon.name));
         std::thread::spawn(move || {
             while !closing3.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(3));
                 let Ok(name) = shown3.lock().map(|m| m.name.clone()) else { break };
                 if let Ok(m) = display::find_monitor(&name) {
-                    let now = (m.name, m.x, m.y, m.w, m.h);
+                    let size = whole(&m.name);
+                    let now = (m.name, m.x, m.y, m.w, m.h, size);
                     if now != last {
                         // (After a SWITCH the touch is already aimed; this is harmless.)
                         if now.0 == last.0 {
@@ -339,7 +357,7 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                         log(&format!("touch write failed: {e}"));
                     }
                 }
-            } else if kind == IN_SWITCH && len >= 1 && pictures.is_none() {
+            } else if kind == IN_SWITCH && len >= 1 && pictures.is_none() && halved.is_none() {
                 let list = display::monitors().unwrap_or_default();
                 let cur = shown.lock().map(|m| m.name.clone()).unwrap_or_default();
                 if let Some(m) = display::neighbour(&list, &cur, payload[0] != 0) {

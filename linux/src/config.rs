@@ -24,6 +24,9 @@ pub struct Config {
     /// two fingers = scroll; works in every program.
     /// "touch": a real multi-touch screen, for touch-aware apps.
     pub touch_input: String,
+    /// Extend mode: "split" (give the tablet half of a doubled-up output; needs
+    /// an HDMI dummy plug or similar) or "evdi" (a virtual monitor).
+    pub extend_method: String,
     /// Extend mode: monitor size, "auto" (80% of the tablet's pixels, easier
     /// to read) or "native" (every tablet pixel) or WxH like 1600x960.
     pub extend_size: String,
@@ -51,6 +54,7 @@ impl Default for Config {
             serial: String::new(),
             show_pointer: true,
             touch_input: "mouse".into(),
+            extend_method: "split".into(),
             extend_size: "auto".into(),
             extend_side: "right".into(),
             extend_beside: "auto".into(),
@@ -133,6 +137,12 @@ impl Config {
                 }
                 self.touch_input = v.into()
             }
+            "extend_method" => {
+                if !["split", "evdi"].contains(&v) {
+                    return Err(format!("extend_method: use split or evdi (got {v})"));
+                }
+                self.extend_method = v.into()
+            }
             "extend_size" => {
                 if v != "auto" && v != "native" && parse_size(v).is_none() {
                     return Err(format!("extend_size: use auto, native or WxH like 1600x960 (got {v})"));
@@ -198,6 +208,7 @@ fn print_help() {
          Settings come from {} (key = value) and can be overridden here:\n  \
          --mode M           mirror (copy a monitor) or extend (an extra monitor)\n  \
          --output NAME      monitor to mirror (xrandr name, or primary)\n  \
+         --extend-method M  split (half of an output) or evdi (virtual monitor)\n  \
          --extend-size S    auto (80% of tablet), native, or WxH\n  \
          --extend-side S    right, left, above or below ...\n  \
          --extend-beside N  ... this monitor, or auto (the outermost)\n  \

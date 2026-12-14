@@ -3,9 +3,7 @@
 # run ~/.local/bin/tablet-display &).
 
 # mirror = the tablet shows a copy of one monitor (see "output" below)
-# extend = the tablet is an extra monitor (needs setup/install-evdi.sh once)
-#   KNOWN ISSUE (2026-12-09): extend mode works but makes the whole PC feel
-#   sluggish (X falls ~200 ms behind on input). Mirror mode is recommended.
+# extend = the tablet is an extra monitor (see "extend_method" below)
 # The tablet app can override mode, output, extend size/side and touch style
 # in its own Settings screen (Back, or a three-finger double tap).
 # In mirror mode, a three-finger swipe left or right on the tablet shows the
@@ -40,7 +38,15 @@ serial =
 touch_input = mouse
 
 # ---- Extend mode (mode = extend) ----
-# Size of the extra monitor:
+# How the extra monitor is made:
+#   split = double up one output and give the tablet the new half. Fast, but the
+#           output must accept the bigger picture (an HDMI dummy plug does).
+#           The desktop sees one wide monitor: maximize covers both halves,
+#           Super+Left/Right fills one.
+#   evdi  = a virtual monitor (needs setup/install-evdi.sh once). KNOWN ISSUE:
+#           it made the whole PC lag badly on the Intel N150.
+extend_method = split
+# Size of the extra monitor (evdi only; split uses the size of the output):
 #   auto   = 80% of the tablet's pixels (1600x960 on the Tab S6 Lite) - easier to read
 #   native = every tablet pixel (2000x1200) - sharpest, smallest text
 #   or an exact size like 1280x768 (keep the tablet's 5:3 shape to avoid black bars)

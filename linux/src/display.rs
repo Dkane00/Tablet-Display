@@ -1,5 +1,6 @@
 //! Monitor layout from `xrandr`, and pointing the touch device at one monitor.
 
+use crate::split;
 use std::process::Command;
 
 /// Runs an X tool with a time limit, so a stuck X server can never hang us.
@@ -48,11 +49,10 @@ pub fn monitors() -> Result<Vec<Monitor>, String> {
         let Some((x, y)) = pos.split_once('+') else { continue };
         let mm = |s: &str| s.trim_end_matches("mm").parse::<u32>().unwrap_or(0);
         let (mut mm_w, mut mm_h) = (0, 0);
-        if let Some(i) = words.iter().position(|w| *w == "x") {
-            if i > 0 && i + 1 < words.len() && words[i - 1].ends_with("mm") {
-                mm_w = mm(words[i - 1]);
-                mm_h = mm(words[i + 1]);
-            }
+        // "480mm x 270mm" (the line also says "x axis", so look for the mm).
+        if let Some(s) = words.windows(3).find(|s| s[1] == "x" && s[0].ends_with("mm")) {
+            mm_w = mm(s[0]);
+            mm_h = mm(s[2]);
         }
         list.push(Monitor {
             name: words[0].to_string(),
@@ -69,6 +69,10 @@ pub fn monitors() -> Result<Vec<Monitor>, String> {
 }
 
 pub fn find_monitor(wanted: &str) -> Result<Monitor, String> {
+    if wanted == split::MONITOR {
+        // Half of an output: only we know about it.
+        return split::region(&monitors()?).ok_or("the screen split is gone".into());
+    }
     let list = monitors()?;
     let found = if wanted == "primary" {
         list.iter().find(|m| m.primary).or(list.first())
@@ -118,16 +122,42 @@ mod tests {
     }
 }
 
+/// Width and height of the whole X screen, all monitors together.
+pub fn screen_size() -> Option<(u32, u32)> {
+    let text = xrandr(&[]).ok()?;
+    let rest = text.lines().next()?.split("current ").nth(1)?;
+    let (w, rest) = rest.split_once(" x ")?;
+    Some((w.parse().ok()?, rest.split(',').next()?.parse().ok()?))
+}
+
+/// The "Coordinate Transformation Matrix" that squeezes a device's whole
+/// surface into one rectangle of the X screen.
+fn matrix(m: &Monitor, (sw, sh): (u32, u32)) -> [String; 9] {
+    let (sw, sh) = (sw as f64, sh as f64);
+    [m.w as f64 / sw, 0.0, m.x as f64 / sw, 0.0, m.h as f64 / sh, m.y as f64 / sh, 0.0, 0.0, 1.0]
+        .map(|v| format!("{v:.6}"))
+}
+
 /// Tells X to send the touch device's whole surface to one monitor.
 /// The device takes a moment to show up in X after it is created, so retry.
 pub fn map_touch_to_output(device_name: &str, output: &str) -> Result<(), String> {
     let start = Instant::now();
     loop {
-        let r = x_tool("xinput").args(["map-to-output", device_name, output]).output();
+        // xinput only knows real outputs, so half of one needs the matrix.
+        let r = if output == split::MONITOR {
+            let m = find_monitor(output)?;
+            let size = screen_size().ok_or("could not read the screen size")?;
+            x_tool("xinput")
+                .args(["set-prop", device_name, "Coordinate Transformation Matrix"])
+                .args(matrix(&m, size))
+                .output()
+        } else {
+            x_tool("xinput").args(["map-to-output", device_name, output]).output()
+        };
         match r {
             Ok(o) if o.status.success() => return Ok(()),
             Ok(o) if start.elapsed() > Duration::from_secs(5) => {
-                return Err(format!("xinput map-to-output failed: {}", String::from_utf8_lossy(&o.stderr).trim()))
+                return Err(format!("xinput could not aim the touch device: {}", String::from_utf8_lossy(&o.stderr).trim()))
             }
             Err(e) => return Err(format!("could not run xinput: {e}")),
             _ => std::thread::sleep(Duration::from_millis(200)),
@@ -140,7 +170,7 @@ pub fn map_touch_to_output(device_name: &str, output: &str) -> Result<(), String
 /// Always with --current: a plain xrandr call makes X re-read every
 /// monitor's EDID over its cable (~0.2 s per call, X frozen meanwhile).
 /// --current uses what X already knows; X notices plug/unplug by itself.
-fn xrandr(args: &[&str]) -> Result<String, String> {
+pub fn xrandr(args: &[&str]) -> Result<String, String> {
     let out = x_tool("xrandr").arg("--current").args(args).output().map_err(|e| format!("could not run xrandr: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())

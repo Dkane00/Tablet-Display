@@ -9,6 +9,7 @@ mod config;
 mod display;
 mod evdi;
 mod session;
+mod split;
 mod touch;
 mod video;
 
@@ -50,11 +51,17 @@ fn main() {
         cfg.mode, cfg.output, cfg.fps, cfg.bitrate_kbps, cfg.encoder, cfg.port
     ));
 
+    // Only after the port is ours, so a second copy cannot undo a running split.
+    split::recover(cfg.port);
+
     let watch_cfg = cfg.clone();
     std::thread::spawn(move || adb::watch(watch_cfg));
 
     // Only one tablet session at a time: a new connection replaces the old one.
     let current: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
+    // A new connection waits for the old one to clean up, so two never change
+    // the screens at once.
+    let turn: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
         if let Ok(mut cur) = current.lock() {
@@ -63,8 +70,9 @@ fn main() {
             }
             *cur = stream.try_clone().ok();
         }
-        let cfg = cfg.clone();
+        let (cfg, turn) = (cfg.clone(), turn.clone());
         std::thread::spawn(move || {
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = session::run(&cfg, stream) {
                 log(&format!("session ended: {e}"));
             }

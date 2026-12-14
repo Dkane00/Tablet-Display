@@ -63,7 +63,7 @@ final class SettingsDialog {
 
         Menu mode = new Menu("mode", info.getString("pc.mode", ""))
                 .add("Mirror — show a copy of one PC monitor", "mirror")
-                .add(extendOk ? "Extend — the tablet is an extra monitor (slow for now)"
+                .add(extendOk ? "Extend — the tablet is an extra monitor"
                         : "Extend — not installed on the PC (setup/install-evdi.sh)", "extend");
         menus.add(mode);
 

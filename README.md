@@ -6,13 +6,15 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
 - `android/` — the tablet app (Java). Build with `JAVA_HOME=$HOME/tools/jdk17 ./gradlew assembleDebug`.
 - `setup/` — install scripts and the example settings file.
 
-## Status (2026-12-09)
+## Status (2026-12-14)
 
 - **Mirror mode: works well.** Touch works as a mouse (default) or as a real touch screen.
-- **Extend mode: works, but is slow for now.** While the tablet is an extra monitor
-  the whole PC feels sluggish (X falls about 200 ms behind on keyboard/mouse input).
-  Measured: CPU is not the limit, and evdi's picture copy averages 4.4 ms (longest 23 ms),
-  so the cause is still being looked for. Use mirror mode until then.
+- **Extend mode: splits an output** (`extend_method = split`). One output is set to twice its
+  width and the tablet mirrors the new half. This needs an output that accepts the bigger
+  picture, such as an HDMI dummy plug on a headless PC. The desktop (and remote desktop tools)
+  see one wide monitor, so maximize covers both halves and Super+Left/Right fills one. The
+  split is undone when the tablet disconnects, or on the next start if the program was killed.
+- `extend_method = evdi` is the older virtual monitor. It made the whole PC lag badly here.
 
 ## Settings
 
