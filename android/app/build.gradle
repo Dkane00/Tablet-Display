@@ -14,8 +14,24 @@ android {
         versionName = "1.0.0"
     }
 
+    // Release builds are signed if the key is in ../signing (never committed).
+    // Without it, assembleRelease makes an unsigned APK.
+    def keys = rootProject.file("../signing")
+    def haveKey = new File(keys, "release.jks").exists()
+    if (haveKey) {
+        signingConfigs {
+            release {
+                storeFile = new File(keys, "release.jks")
+                storePassword = new File(keys, "password.txt").text.trim()
+                keyAlias = "tablet-display"
+                keyPassword = storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (haveKey) signingConfig = signingConfigs.release
             minifyEnabled = false
             shrinkResources = false
         }
