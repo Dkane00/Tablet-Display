@@ -10,19 +10,22 @@
 //!                     every finger on the glass right now (empty = all lifted)
 //!       type 2 SWITCH: u8, mirror mode: show the next monitor to the right (1)
 //!                     or to the left (0)
+//!       type 3 TEXT:   UTF-8 from the tablet's keyboard. Backspace \b, Enter \n,
+//!                     Tab \t, Delete 0x7f, arrows left/right/up/down 0x1c-0x1f
 //!   PC → tablet:        type u8, length u32, payload
 //!       type 1 CONFIG: video width u16, height u16
 //!       type 2 FRAME:  one H.264 access unit, Annex-B byte stream
 //!       type 3 INFO:   UTF-8 "key=value" lines: the PC's monitors, the settings
 //!                      in use, and the PC's own settings (keys starting "pc.").
 //!                      Sent again after a SWITCH, with "switched=<monitor>".
+//!       type 4 KEYBOARD: u8, a text field was tapped (1) or something else (0)
 
-use crate::config::{Config, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
-use crate::touch::{Finger, InputDevice, TouchMouse, TouchScreen};
-use crate::{display, evdi, log, split, video};
+use crate::config::{Config, KEYBOARD_DEVICE_NAME, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
+use crate::touch::{Finger, InputDevice, Keyboard, Tap, TouchMouse, TouchScreen};
+use crate::{display, evdi, log, pointer, split, video};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,9 +33,13 @@ const MAGIC: &[u8; 4] = b"TDSP";
 const MAX_VERSION: u8 = 2;
 const IN_TOUCH: u8 = 1;
 const IN_SWITCH: u8 = 2;
+const IN_TEXT: u8 = 3;
 const OUT_CONFIG: u8 = 1;
 const OUT_FRAME: u8 = 2;
 const OUT_INFO: u8 = 3;
+const OUT_KEYBOARD: u8 = 4;
+/// How long after a tap to look at the pointer (and once more, if it is no I-beam).
+const LOOK_AFTER: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(400)];
 
 fn size_msg((w, h): (u32, u32)) -> Vec<u8> {
     let mut v = Vec::with_capacity(4);
@@ -186,6 +193,17 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         }
     };
 
+    let mut keyboard = Keyboard::create(KEYBOARD_DEVICE_NAME)
+        .map_err(|e| log(&format!("the tablet's keyboard is off: cannot create the virtual keyboard ({e})")))
+        .ok();
+    // Opening the tablet's keyboard by itself: watch for the pointer turning into
+    // an I-beam after a tap.
+    let watch = (cfg.keyboard == "auto" && keyboard.is_some() && touch.is_some()).then(pointer::Watch::open);
+    let mut watch = watch.and_then(|w| w.map_err(|e| log(&format!("keyboard will not open by itself: {e}"))).ok());
+    // A show (2) or hide (1) message waiting to go out with the video.
+    let ask = Arc::new(AtomicU8::new(0));
+    let ask2 = ask.clone();
+
     // Extend: the tablet's picture is the copy evdi hands us. Mirror: capture
     // that monitor's part of the X screen.
     let source = match &pictures {
@@ -241,6 +259,10 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         let mut count: u64 = 0;
         let mut restarts: Vec<Instant> = Vec::new();
         let why = loop {
+            let keys = ask2.swap(0, Ordering::Relaxed);
+            if keys != 0 && send(&mut writer, &mut buf, OUT_KEYBOARD, &[keys - 1]).is_err() {
+                break "tablet went away".to_string();
+            }
             // Did the tablet ask for another monitor?
             let switch = match (&src, shown2.lock()) {
                 (video::Source::Screen(cur), Ok(m)) if m.name != cur.name => Some(m.clone()),
@@ -321,6 +343,9 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let mut fingers: Vec<Finger> = Vec::with_capacity(10);
+    let mut tap = Tap::default();
+    // When to look at the pointer, and which look this is.
+    let mut look: Option<(Instant, usize)> = None;
     'read: loop {
         match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -357,6 +382,18 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
                         log(&format!("touch write failed: {e}"));
                     }
                 }
+                if tap.update(&fingers) {
+                    look = Some((Instant::now() + LOOK_AFTER[0], 0));
+                }
+            } else if kind == IN_TEXT {
+                if let Some(k) = keyboard.as_mut() {
+                    // (What is typed is never logged.)
+                    match k.type_text(&String::from_utf8_lossy(payload)) {
+                        Ok(0) => {}
+                        Ok(n) => log(&format!("keyboard: {n} character(s) with no US key were left out")),
+                        Err(e) => log(&format!("keyboard write failed: {e}")),
+                    }
+                }
             } else if kind == IN_SWITCH && len >= 1 && pictures.is_none() && halved.is_none() {
                 let list = display::monitors().unwrap_or_default();
                 let cur = shown.lock().map(|m| m.name.clone()).unwrap_or_default();
@@ -383,6 +420,16 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         pending.drain(..off);
         if let Some(t) = touch.as_mut() {
             let _ = t.tick();
+        }
+        if let (Some(w), Some((at, n))) = (watch.as_mut(), look) {
+            if Instant::now() >= at {
+                let (text, shape) = w.text_pointer();
+                look = (!text && n == 0).then(|| (Instant::now() + LOOK_AFTER[1], 1));
+                if look.is_none() {
+                    log(&format!("tap: pointer shape \"{shape}\"{}", if text { ", a text field" } else { "" }));
+                    ask.store(1 + text as u8, Ordering::Relaxed);
+                }
+            }
         }
     }
 

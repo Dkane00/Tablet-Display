@@ -39,10 +39,12 @@ touch_input = mouse
 
 # ---- Extend mode (mode = extend) ----
 # How the extra monitor is made:
-#   split = double up one output and give the tablet the new half. Fast, but the
-#           output must accept the bigger picture (an HDMI dummy plug does).
-#           The desktop sees one wide monitor: maximize covers both halves,
-#           Super+Left/Right fills one.
+#   split = a real output: a spare one (plugged in but switched off) if there
+#           is one, else double up the highest numbered output and give the
+#           tablet the new half. Fast. Splitting needs an output that accepts
+#           the bigger picture (an HDMI dummy plug does); the desktop then sees
+#           one wide monitor: maximize covers both halves, Super+Left/Right
+#           fills one.
 #   evdi  = a virtual monitor (needs setup/install-evdi.sh once). KNOWN ISSUE:
 #           it made the whole PC lag badly on the Intel N150.
 extend_method = split
@@ -53,5 +55,13 @@ extend_method = split
 extend_size = auto
 # Where it sits: right, left, above or below ...
 extend_side = right
-# ... of this monitor (HDMI-1, HDMI-2) or auto = the outermost one on that side.
+# ... of this monitor (HDMI-1, HDMI-2). With split, this is also the output that
+# gets split; auto = the highest numbered one.
 extend_beside = auto
+
+# The tablet's on-screen keyboard:
+#   auto   = opens when you tap a place where text can be typed (the mouse
+#            pointer turns into an I-beam there)
+#   manual = only with a three-finger swipe up (swipe down closes it)
+# Either way the swipes work. Typing assumes a US keyboard layout on the PC.
+keyboard = auto

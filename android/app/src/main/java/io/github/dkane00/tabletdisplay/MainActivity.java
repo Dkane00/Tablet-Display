@@ -49,9 +49,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private LinearLayout status;
     private boolean settingsOpen;
     private boolean hintShown;
-    /** Three fingers: double tap = Settings, swipe = mirror another monitor. */
+    /** Three fingers: double tap = Settings, swipe sideways = mirror another monitor, up/down = keyboard. */
     private ThreeFingerGesture threeFingers;
     private Toast noteToast;
+
+    private KeyboardView keyboard;
+    private boolean keyboardShown;
+    /** Shown because a text field was tapped (only then may the PC hide it). */
+    private boolean keyboardAuto;
+    private int keyboardHeight;
+    /** Where the last finger landed, in screen pixels from the top. */
+    private float lastTapY;
 
     private volatile Surface surface;
     private volatile Link link;
@@ -106,6 +114,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) layoutVideo();
         });
+        keyboard = new KeyboardView(this, this::sendText);
+        root.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
+        // The keyboard covers the picture instead of squeezing it; panKeyboard moves it up.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean shown = insets.isVisible(WindowInsets.Type.ime());
+                // Closed by the user's own "hide" button: no longer ours to manage.
+                if (keyboardShown && !shown) keyboardAuto = false;
+                keyboardShown = shown;
+                keyboardHeight = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                panKeyboard();
+                return insets;
+            });
+        }
         setContentView(root);
 
         sendThread = new HandlerThread("touch-send");
@@ -234,11 +258,53 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             try { link.join(1000); } catch (InterruptedException ignored) { }
             link = null;
         }
+        if (keyboardShown) hideKeyboard();
         showStatus(true);
     }
 
     private void showStatus(boolean show) {
         runOnUiThread(() -> status.setVisibility(show ? View.VISIBLE : View.GONE));
+    }
+
+    // ---- keyboard ----
+
+    private void showKeyboard(boolean auto) {
+        if (!keyboardShown) keyboardAuto = auto;
+        else if (!auto) keyboardAuto = false;
+        keyboard.show();
+        if (Build.VERSION.SDK_INT < 30) { // no way to ask: assume half the screen
+            keyboardShown = true;
+            keyboardHeight = root.getHeight() / 2;
+        }
+        panKeyboard();
+    }
+
+    private void hideKeyboard() {
+        keyboard.hide();
+        keyboardAuto = false;
+        if (Build.VERSION.SDK_INT < 30) keyboardShown = false;
+        panKeyboard();
+    }
+
+    /** Moves the picture up if the keyboard would cover the spot that was tapped. */
+    private void panKeyboard() {
+        float shift = 0;
+        if (keyboardShown && keyboardHeight > 0) {
+            float free = root.getHeight() - keyboardHeight;
+            if (lastTapY > free * 0.8f) shift = Math.min(keyboardHeight, lastTapY - free * 0.6f);
+        }
+        video.setTranslationY(-shift);
+    }
+
+    private void sendText(String keys) {
+        byte[] text = keys.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int len = Math.min(text.length, 4000);
+        byte[] msg = new byte[3 + len];
+        msg[0] = 3; // TEXT
+        msg[1] = (byte) (len >> 8);
+        msg[2] = (byte) len;
+        System.arraycopy(text, 0, msg, 3, len);
+        sendFingers(msg, msg.length);
     }
 
     // ---- touches ----
@@ -247,7 +313,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         int action = ev.getActionMasked();
         // Once a third finger lands, tell the PC every finger lifted and keep
         // the rest of this gesture to ourselves.
-        if (action == MotionEvent.ACTION_DOWN) threeFingers.start(ev.getEventTime());
+        if (action == MotionEvent.ACTION_DOWN) {
+            threeFingers.start(ev.getEventTime());
+            lastTapY = video.getTop() + ev.getY();
+        }
         boolean wasThree = threeFingers.active();
         if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE) {
             int count = ev.getPointerCount();
@@ -304,6 +373,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 break;
             case SWIPE_RIGHT:
                 sendFingers(new byte[]{2, 0, 1, 0}, 4); // SWITCH, length 1, previous
+                break;
+            case SWIPE_UP:
+                showKeyboard(false);
+                break;
+            case SWIPE_DOWN:
+                hideKeyboard();
                 break;
             default:
                 break;
@@ -402,6 +477,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     onVideoSize(w, h);
                 } else if (type == 2) {
                     feed(buf, len);
+                } else if (type == 4 && len >= 1) {
+                    boolean show = buf[0] != 0; // a text field was tapped, or something else
+                    runOnUiThread(() -> {
+                        if (show) showKeyboard(true);
+                        else if (keyboardAuto) hideKeyboard();
+                    });
                 } else if (type == 3) {
                     String note = SettingsDialog.saveInfo(MainActivity.this,
                             new String(buf, 0, len, java.nio.charset.StandardCharsets.UTF_8));

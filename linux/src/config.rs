@@ -24,6 +24,8 @@ pub struct Config {
     /// two fingers = scroll; works in every program.
     /// "touch": a real multi-touch screen, for touch-aware apps.
     pub touch_input: String,
+    /// Tablet keyboard: "auto" (opens when a text field is tapped) or "manual".
+    pub keyboard: String,
     /// Extend mode: "split" (give the tablet half of a doubled-up output; needs
     /// an HDMI dummy plug or similar) or "evdi" (a virtual monitor).
     pub extend_method: String,
@@ -40,6 +42,7 @@ pub const APP_PACKAGE: &str = "io.github.dkane00.tabletdisplay";
 pub const APP_ACTIVITY: &str = "io.github.dkane00.tabletdisplay/.MainActivity";
 pub const TOUCH_DEVICE_NAME: &str = "Tablet Display Touch";
 pub const MOUSE_DEVICE_NAME: &str = "Tablet Display Pointer";
+pub const KEYBOARD_DEVICE_NAME: &str = "Tablet Display Keyboard";
 
 impl Default for Config {
     fn default() -> Self {
@@ -54,6 +57,7 @@ impl Default for Config {
             serial: String::new(),
             show_pointer: true,
             touch_input: "mouse".into(),
+            keyboard: "auto".into(),
             extend_method: "split".into(),
             extend_size: "auto".into(),
             extend_side: "right".into(),
@@ -137,6 +141,12 @@ impl Config {
                 }
                 self.touch_input = v.into()
             }
+            "keyboard" => {
+                if !["auto", "manual"].contains(&v) {
+                    return Err(format!("keyboard: use auto or manual (got {v})"));
+                }
+                self.keyboard = v.into()
+            }
             "extend_method" => {
                 if !["split", "evdi"].contains(&v) {
                     return Err(format!("extend_method: use split or evdi (got {v})"));
@@ -163,7 +173,7 @@ impl Config {
 }
 
 /// Settings the tablet app may choose for itself (anything else stays the PC's).
-pub const TABLET_KEYS: &[&str] = &["mode", "output", "extend_size", "extend_side", "touch_input"];
+pub const TABLET_KEYS: &[&str] = &["mode", "output", "extend_size", "extend_side", "touch_input", "keyboard"];
 
 impl Config {
     /// This config with the tablet's choices on top. Bad values are skipped.
@@ -190,6 +200,7 @@ impl Config {
             "extend_size" => self.extend_size.clone(),
             "extend_side" => self.extend_side.clone(),
             "touch_input" => self.touch_input.clone(),
+            "keyboard" => self.keyboard.clone(),
             _ => String::new(),
         }
     }
@@ -207,6 +218,7 @@ fn print_help() {
         "tablet-display — use an Android tablet on USB as a touch screen\n\n\
          Settings come from {} (key = value) and can be overridden here:\n  \
          --mode M           mirror (copy a monitor) or extend (an extra monitor)\n  \
+         --keyboard K       auto (tablet keyboard opens on text fields) or manual\n  \
          --output NAME      monitor to mirror (xrandr name, or primary)\n  \
          --extend-method M  split (half of an output) or evdi (virtual monitor)\n  \
          --extend-size S    auto (80% of tablet), native, or WxH\n  \

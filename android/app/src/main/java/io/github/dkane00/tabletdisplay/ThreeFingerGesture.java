@@ -1,14 +1,14 @@
 package io.github.dkane00.tabletdisplay;
 
 /**
- * Recognises what three fingers did: a double tap (opens Settings) or a swipe
- * left or right (mirrors the next monitor). Plain Java, no Android classes.
+ * Recognises what three fingers did: a double tap (opens Settings), a swipe
+ * left or right (mirrors the next monitor) or up or down (keyboard). Plain Java, no Android classes.
  *
  * Feed it every touch event of the picture. A "gesture" lasts from the first
  * finger down to the last finger up.
  */
 final class ThreeFingerGesture {
-    enum Result { NONE, DOUBLE_TAP, SWIPE_LEFT, SWIPE_RIGHT }
+    enum Result { NONE, DOUBLE_TAP, SWIPE_LEFT, SWIPE_RIGHT, SWIPE_UP, SWIPE_DOWN }
 
     /** A tap is over (all fingers up) within this long of the first finger. */
     private static final long TAP_MS = 500;
@@ -17,7 +17,7 @@ final class ThreeFingerGesture {
 
     /** Fingers may wobble this far and still count as a tap. */
     private final float tapSlop;
-    /** The fingers' middle must travel this far sideways to be a swipe. */
+    /** The fingers' middle must travel this far to be a swipe. */
     private final float swipeDistance;
 
     private boolean active;      // three or more fingers have been down
@@ -63,6 +63,10 @@ final class ThreeFingerGesture {
         if (!swiped && Math.abs(dx) >= swipeDistance && Math.abs(dx) > 1.5f * Math.abs(dy)) {
             swiped = true;
             return dx < 0 ? Result.SWIPE_LEFT : Result.SWIPE_RIGHT;
+        }
+        if (!swiped && Math.abs(dy) >= swipeDistance && Math.abs(dy) > 1.5f * Math.abs(dx)) {
+            swiped = true;
+            return dy < 0 ? Result.SWIPE_UP : Result.SWIPE_DOWN;
         }
         return Result.NONE;
     }

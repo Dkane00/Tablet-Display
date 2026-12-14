@@ -9,11 +9,19 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
 ## Status (2026-12-14)
 
 - **Mirror mode: works well.** Touch works as a mouse (default) or as a real touch screen.
-- **Extend mode: splits an output** (`extend_method = split`). One output is set to twice its
-  width and the tablet mirrors the new half. This needs an output that accepts the bigger
-  picture, such as an HDMI dummy plug on a headless PC. The desktop (and remote desktop tools)
-  see one wide monitor, so maximize covers both halves and Super+Left/Right fills one. The
-  split is undone when the tablet disconnects, or on the next start if the program was killed.
+- **Keyboard**: tapping a text field opens the tablet's on-screen keyboard and types into the PC
+  (`keyboard = manual` to turn the automatic part off). Three fingers swiped up or down opens or
+  closes it by hand. A field is recognised by the pointer turning into an I-beam. Typing assumes a
+  US layout; accented letters and emoji are left out.
+- **Extend mode** (`extend_method = split`): the tablet gets a real output, no virtual monitor.
+  - If an output has something plugged in (monitor or dummy plug) but is switched off, it is
+    switched on for the tablet. A port with nothing plugged in is not used.
+  - Otherwise the highest numbered output is set to twice its width and the tablet shows the new
+    half. This needs an output that accepts the bigger picture, such as an HDMI dummy plug. The
+    desktop (and remote desktop tools) see one wide monitor, so maximize covers both halves and
+    Super+Left/Right fills one.
+  - Either way it is undone when the tablet disconnects, or on the next start if the program
+    was killed.
 - `extend_method = evdi` is the older virtual monitor. It made the whole PC lag badly here.
 
 ## Settings

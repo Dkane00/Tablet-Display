@@ -9,6 +9,7 @@ mod config;
 mod display;
 mod evdi;
 mod session;
+mod pointer;
 mod split;
 mod touch;
 mod video;

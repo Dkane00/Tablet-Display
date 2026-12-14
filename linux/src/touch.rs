@@ -175,6 +175,150 @@ impl Drop for Uinput {
     }
 }
 
+// ---------------------------------------------------------------- keyboard
+
+const KEY_LEFTSHIFT: u16 = 42;
+
+/// The key that types `c` on a US keyboard, and whether Shift is needed.
+/// Curly quotes and dashes, which tablet keyboards like to use, become plain.
+fn us_key(c: char) -> Option<(u16, bool)> {
+    let c = match c {
+        '\u{2018}' | '\u{2019}' => '\'',
+        '\u{201c}' | '\u{201d}' => '"',
+        '\u{2013}' | '\u{2014}' => '-',
+        '\u{a0}' => ' ',
+        c => c,
+    };
+    // Each pair of strings is one row of keys, from its first key code.
+    let rows: [(u16, &str, &str); 4] = [
+        (2, "1234567890-=", "!@#$%^&*()_+"),
+        (16, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+        (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
+    ];
+    for (first, plain, shifted) in rows {
+        if let Some(i) = plain.chars().position(|k| k == c) {
+            return Some((first + i as u16, false));
+        }
+        if let Some(i) = shifted.chars().position(|k| k == c) {
+            return Some((first + i as u16, true));
+        }
+    }
+    let code = match c {
+        ' ' => 57,
+        '\u{8}' => 14,
+        '\t' => 15,
+        '\n' => 28,
+        '\u{1c}' => 105, // left
+        '\u{1d}' => 106, // right
+        '\u{1e}' => 103, // up
+        '\u{1f}' => 108, // down
+        '\u{7f}' => 111, // delete
+        _ => return None,
+    };
+    Some((code, false))
+}
+
+/// A virtual keyboard for what is typed on the tablet. Assumes a US layout.
+pub struct Keyboard {
+    dev: Uinput,
+}
+
+impl Keyboard {
+    pub fn create(name: &str) -> std::io::Result<Keyboard> {
+        let dev = Uinput::open()?;
+        ioctl_int(dev.fd(), UI_SET_EVBIT, EV_KEY as u32)?;
+        // Every key from Esc to Delete, so it is recognised as a full keyboard.
+        for k in 1..=111 {
+            ioctl_int(dev.fd(), UI_SET_KEYBIT, k)?;
+        }
+        dev.create(name, 0x7ab3)?;
+        Ok(Keyboard { dev })
+    }
+
+    /// Types the text; returns how many characters have no key here.
+    pub fn type_text(&mut self, text: &str) -> std::io::Result<usize> {
+        let mut skipped = 0;
+        for c in text.chars() {
+            let Some((code, shift)) = us_key(c) else {
+                skipped += 1;
+                continue;
+            };
+            for down in [true, false] {
+                if shift && down {
+                    self.dev.push(EV_KEY, KEY_LEFTSHIFT, 1);
+                }
+                self.dev.push(EV_KEY, code, down as i32);
+                if shift && !down {
+                    self.dev.push(EV_KEY, KEY_LEFTSHIFT, 0);
+                }
+                self.dev.flush()?;
+            }
+            std::thread::sleep(Duration::from_millis(1)); // don't flood the desktop
+        }
+        Ok(skipped)
+    }
+}
+
+// ---------------------------------------------------------------- taps
+
+/// Spots a plain tap (one finger, short, not moved) in the stream of touches.
+#[derive(Default)]
+pub struct Tap {
+    down: Option<(u8, i64, i64, Instant)>,
+    spoiled: bool,
+}
+
+impl Tap {
+    /// True when these fingers complete a tap.
+    pub fn update(&mut self, fingers: &[Finger]) -> bool {
+        if fingers.is_empty() {
+            let tap = !self.spoiled && self.down.is_some_and(|d| d.3.elapsed() < HOLD_FOR_RIGHT_CLICK);
+            *self = Tap::default();
+            return tap;
+        }
+        let f = fingers[0];
+        let (id, x, y, _) = *self.down.get_or_insert((f.id, f.x as i64, f.y as i64, Instant::now()));
+        let (dx, dy) = (f.x as i64 - x, f.y as i64 - y);
+        if fingers.len() > 1 || f.id != id || dx * dx + dy * dy > DRAG_START * DRAG_START {
+            self.spoiled = true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn us_keys() {
+        assert_eq!(us_key('a'), Some((30, false)));
+        assert_eq!(us_key('M'), Some((50, true)));
+        assert_eq!(us_key('0'), Some((11, false)));
+        assert_eq!(us_key('?'), Some((53, true)));
+        assert_eq!(us_key('\\'), Some((43, false)));
+        assert_eq!(us_key('\u{2019}'), Some((40, false)));
+        assert_eq!(us_key('\u{8}'), Some((14, false)));
+        assert_eq!(us_key('é'), None);
+        assert!((' '..='~').all(|c| us_key(c).is_some()));
+    }
+
+    #[test]
+    fn taps_but_not_drags_or_two_fingers() {
+        let f = |id, x| Finger { id, x, y: 100 };
+        let mut t = Tap::default();
+        assert!(!t.update(&[f(0, 100)]));
+        assert!(t.update(&[]));
+        t.update(&[f(0, 100)]);
+        t.update(&[f(0, 9000)]);
+        assert!(!t.update(&[]));
+        t.update(&[f(0, 100)]);
+        t.update(&[f(0, 100), f(1, 200)]);
+        assert!(!t.update(&[]));
+    }
+}
+
 /// The two styles, behind one interface for the session code.
 pub enum InputDevice {
     Touch(TouchScreen),

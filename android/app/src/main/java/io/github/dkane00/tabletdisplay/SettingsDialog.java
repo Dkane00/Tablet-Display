@@ -29,7 +29,7 @@ final class SettingsDialog {
     /** Which sections of this screen the user has opened or closed. */
     private static final String SCREEN = "settings_screen";
     /** The settings the tablet may choose (same names as the PC's config file). */
-    static final String[] KEYS = {"mode", "output", "extend_size", "extend_side", "touch_input"};
+    static final String[] KEYS = {"mode", "output", "extend_size", "extend_side", "touch_input", "keyboard"};
 
     interface OnSaved {
         void saved();
@@ -71,6 +71,10 @@ final class SettingsDialog {
                 .add("Mouse — tap = click, hold = right click, two fingers = scroll", "mouse")
                 .add("Touch — a real touch screen, for touch-aware apps", "touch"));
 
+        menus.add(new Menu("keyboard", info.getString("pc.keyboard", ""))
+                .add("Automatic — opens when you tap a text field", "auto")
+                .add("Manual — only with a three-finger swipe up", "manual"));
+
         Menu output = new Menu("output", info.getString("pc.output", ""))
                 .add("Main (primary) monitor", "primary");
         String monitors = info.getString("monitors", "");
@@ -97,7 +101,8 @@ final class SettingsDialog {
         // The section for the mode in use starts open, until the user says otherwise.
         String using = info.getString("mode", "mirror");
         SharedPreferences screen = a.getSharedPreferences(SCREEN, Activity.MODE_PRIVATE);
-        String[] titles = {"Mode", "Touch style (both modes)", "Monitor to mirror",
+        String[] titles = {"Mode", "Touch style (both modes)",
+                "Keyboard (three fingers: swipe up to open, down to close)", "Monitor to mirror",
                 "Size of the extra monitor", "Where the extra monitor goes"};
 
         float dp = a.getResources().getDisplayMetrics().density;
