@@ -18,6 +18,8 @@
 //!       type 3 INFO:   UTF-8 "key=value" lines: the PC's monitors, the settings
 //!                      in use, and the PC's own settings (keys starting "pc.").
 //!                      Sent again after a SWITCH, with "switched=<monitor>".
+//!                      In web mode it is all the PC sends: mode=web, web_load=
+//!                      (the address to open) and web_address= (as typed).
 //!       type 4 KEYBOARD: u8, a text field was tapped (1) or something else (0)
 
 use crate::config::{Config, KEYBOARD_DEVICE_NAME, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
@@ -36,7 +38,7 @@ const IN_SWITCH: u8 = 2;
 const IN_TEXT: u8 = 3;
 const OUT_CONFIG: u8 = 1;
 const OUT_FRAME: u8 = 2;
-const OUT_INFO: u8 = 3;
+pub const OUT_INFO: u8 = 3;
 const OUT_KEYBOARD: u8 = 4;
 /// How long after a tap to look at the pointer (and once more, if it is no I-beam).
 const LOOK_AFTER: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(400)];
@@ -48,7 +50,7 @@ fn size_msg((w, h): (u32, u32)) -> Vec<u8> {
     v
 }
 
-fn send(w: &mut TcpStream, buf: &mut Vec<u8>, kind: u8, payload: &[u8]) -> std::io::Result<()> {
+pub fn send(w: &mut TcpStream, buf: &mut Vec<u8>, kind: u8, payload: &[u8]) -> std::io::Result<()> {
     buf.clear();
     buf.push(kind);
     buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -96,6 +98,10 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         prefs.lines().filter(|l| l.split_once('=').map(|(_, v)| !v.trim().is_empty()).unwrap_or(false)).map(String::from).collect();
     if !chosen.is_empty() {
         log(&format!("tablet asks for: {}", chosen.join(", ")));
+    }
+    if eff.mode == "web" {
+        stream.set_read_timeout(None).map_err(io)?;
+        return crate::web::run(pc_cfg, &eff, stream);
     }
     // The PC's real monitors (before any virtual one), for the tablet's menu.
     let real_monitors = display::monitors().unwrap_or_default();

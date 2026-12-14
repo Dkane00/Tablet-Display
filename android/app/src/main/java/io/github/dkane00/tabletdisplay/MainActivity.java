@@ -53,6 +53,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private ThreeFingerGesture threeFingers;
     private Toast noteToast;
 
+    /** Web page mode; hidden while the PC's screen is shown. */
+    private WebScreen web;
+
     private KeyboardView keyboard;
     private boolean keyboardShown;
     /** Shown because a text field was tapped (only then may the PC hide it). */
@@ -88,6 +91,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return true;
         });
         root.addView(video, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
+
+        web = new WebScreen(this, this::openSettings);
+        root.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // Shown while there is no picture: what to do, and a Settings button.
         status = new LinearLayout(this);
@@ -127,6 +134,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 keyboardShown = shown;
                 keyboardHeight = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 panKeyboard();
+                // A web page shrinks instead, and scrolls to its own text field.
+                web.setPadding(0, 0, 0, keyboardShown ? keyboardHeight : 0);
                 return insets;
             });
         }
@@ -141,6 +150,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        web.resume();
         hideSystemBars();
         startLinkIfReady();
     }
@@ -149,6 +159,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        web.pause();
         // Leaving the app stops the stream, so the PC stops capturing.
         stopLink();
     }
@@ -157,6 +168,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     protected void onDestroy() {
         super.onDestroy();
         stopLink();
+        web.destroy();
         sendThread.quitSafely();
     }
 
@@ -170,6 +182,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        if (web.showing() && web.back()) return;
         openSettings();
     }
 
@@ -264,6 +277,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void showStatus(boolean show) {
         runOnUiThread(() -> status.setVisibility(show ? View.VISIBLE : View.GONE));
+    }
+
+    // ---- web page mode ----
+
+    /** The PC's INFO message says whether to show a web page, and which. */
+    private void showWebMode(String info) {
+        if (stoppedLink()) return;
+        String mode = "", load = "", address = "";
+        for (String line : info.split("\n")) {
+            if (line.startsWith("mode=")) mode = line.substring(5);
+            else if (line.startsWith("web_load=")) load = line.substring(9);
+            else if (line.startsWith("web_address=")) address = line.substring(12);
+        }
+        if (!mode.equals("web") || load.isEmpty()) {
+            web.hide();
+            return;
+        }
+        if (keyboardShown && keyboardAuto) hideKeyboard();
+        web.show(load, address, SettingsDialog.showAddressBar(this));
+        showStatus(false);
+    }
+
+    private synchronized boolean stoppedLink() {
+        return link == null;
     }
 
     // ---- keyboard ----
@@ -484,9 +521,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         else if (keyboardAuto) hideKeyboard();
                     });
                 } else if (type == 3) {
-                    String note = SettingsDialog.saveInfo(MainActivity.this,
-                            new String(buf, 0, len, java.nio.charset.StandardCharsets.UTF_8));
+                    String text = new String(buf, 0, len, java.nio.charset.StandardCharsets.UTF_8);
+                    String note = SettingsDialog.saveInfo(MainActivity.this, text);
                     runOnUiThread(() -> {
+                        showWebMode(text);
                         if (!note.isEmpty()) {
                             if (noteToast != null) noteToast.cancel();
                             noteToast = Toast.makeText(MainActivity.this, note, Toast.LENGTH_SHORT);

@@ -24,6 +24,16 @@ Use an Android tablet as a touch screen for a Linux (X11) PC over a USB cable.
     was killed.
 - `extend_method = evdi` is the older virtual monitor. It made the whole PC lag badly here.
 
+## Web page mode
+
+For a machine with no desktop, such as a Raspberry Pi running a dashboard. The tablet shows a
+web page full screen, over the USB cable, with its own touch and keyboard. Nothing is captured
+from a screen. Install from your PC with `setup/install-web.sh user@host`.
+
+Only a machine whose own config says `mode = web` does this; a desktop PC shows nothing new.
+The address can be changed on the tablet (tap it in the bar at the top). `localhost` and that
+machine's name go over USB; other addresses use the tablet's own network.
+
 ## Settings
 
 The PC's settings file is `~/.config/tablet-display/config`. The tablet app has its own

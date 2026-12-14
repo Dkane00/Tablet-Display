@@ -3,6 +3,7 @@
 //!
 //! Mirror mode copies one monitor to the tablet; extend mode adds the tablet
 //! as an extra monitor (via evdi). Touches act on the monitor shown.
+//! Web mode shows a web page instead, for machines with no desktop.
 
 mod adb;
 mod config;
@@ -13,6 +14,7 @@ mod pointer;
 mod split;
 mod touch;
 mod video;
+mod web;
 
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -36,7 +38,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if std::env::var_os("DISPLAY").is_none() {
+    if cfg.mode != "web" && std::env::var_os("DISPLAY").is_none() {
         eprintln!("tablet-display: DISPLAY is not set — start it from inside your desktop session");
         std::process::exit(2);
     }
@@ -47,10 +49,14 @@ fn main() {
             std::process::exit(1);
         }
     };
-    log(&format!(
-        "started: mode {}, output {}, {} fps, {} kbps, encoder {}, port {}",
-        cfg.mode, cfg.output, cfg.fps, cfg.bitrate_kbps, cfg.encoder, cfg.port
-    ));
+    if cfg.mode == "web" {
+        log(&format!("started: web page {}, port {}", cfg.web_url, cfg.port));
+    } else {
+        log(&format!(
+            "started: mode {}, output {}, {} fps, {} kbps, encoder {}, port {}",
+            cfg.mode, cfg.output, cfg.fps, cfg.bitrate_kbps, cfg.encoder, cfg.port
+        ));
+    }
 
     // Only after the port is ours, so a second copy cannot undo a running split.
     split::recover(cfg.port);

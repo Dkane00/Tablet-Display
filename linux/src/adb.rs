@@ -56,6 +56,20 @@ fn connect_tablet(cfg: &Config, serial: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Lets the tablet reach a port of this machine over the cable.
+pub fn tunnel(cfg: &Config, tablet_port: u16, here: u16) -> Result<(), String> {
+    let serials = usb_devices(cfg).ok_or("adb is not answering")?;
+    let (from, to) = (format!("tcp:{tablet_port}"), format!("tcp:{here}"));
+    let mut done = false;
+    for serial in serials {
+        if adb(cfg, &serial, &["shell", "pm", "path", APP_PACKAGE]).unwrap_or_default().contains("package:") {
+            adb(cfg, &serial, &["reverse", &from, &to])?;
+            done = true;
+        }
+    }
+    done.then_some(()).ok_or("no tablet with the app on USB".into())
+}
+
 /// Runs forever. Each USB device is checked once when it appears; unplugging
 /// and plugging back in starts it again.
 pub fn watch(cfg: Config) {

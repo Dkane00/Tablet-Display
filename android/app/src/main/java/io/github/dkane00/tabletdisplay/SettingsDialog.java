@@ -4,9 +4,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
+import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -29,7 +32,7 @@ final class SettingsDialog {
     /** Which sections of this screen the user has opened or closed. */
     private static final String SCREEN = "settings_screen";
     /** The settings the tablet may choose (same names as the PC's config file). */
-    static final String[] KEYS = {"mode", "output", "extend_size", "extend_side", "touch_input", "keyboard"};
+    static final String[] KEYS = {"mode", "output", "extend_size", "extend_side", "touch_input", "keyboard", "web_url"};
 
     interface OnSaved {
         void saved();
@@ -57,6 +60,10 @@ final class SettingsDialog {
     static void show(Activity a, OnSaved onSaved, Runnable onExit) {
         SharedPreferences prefs = a.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
         SharedPreferences info = a.getSharedPreferences(INFO, Activity.MODE_PRIVATE);
+        if ("web".equals(info.getString("mode", ""))) {
+            showWeb(a, prefs, info, onSaved, onExit);
+            return;
+        }
         boolean extendOk = !"0".equals(info.getString("extend_available", "1"));
 
         List<Menu> menus = new ArrayList<>();
@@ -180,6 +187,59 @@ final class SettingsDialog {
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Close app", (d, w) -> onExit.run())
                 .show();
+    }
+
+    /** Settings when the PC is showing a web page: the address and the bar. */
+    private static void showWeb(Activity a, SharedPreferences prefs, SharedPreferences info,
+            OnSaved onSaved, Runnable onExit) {
+        float dp = a.getResources().getDisplayMetrics().density;
+        LinearLayout list = new LinearLayout(a);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (20 * dp);
+        list.setPadding(pad, (int) (8 * dp), pad, 0);
+
+        TextView title = new TextView(a);
+        title.setText("Web address");
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(16);
+        list.addView(title);
+
+        String pcUrl = info.getString("pc.web_url", "");
+        EditText url = new EditText(a);
+        url.setSingleLine(true);
+        url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        url.setHint("PC setting: " + pcUrl);
+        url.setText(prefs.getString("web_url", ""));
+        list.addView(url);
+        addTip(a, list, "localhost means the computer on the other end of the USB cable. "
+                + "Leave this empty to use that computer's setting.");
+
+        CheckBox bar = new CheckBox(a);
+        bar.setText("Show the address bar");
+        bar.setChecked(showAddressBar(a));
+        list.addView(bar);
+        addTip(a, list, "Without the bar: three fingers double tap for this screen, "
+                + "swipe right to go back.");
+
+        ScrollView scroll = new ScrollView(a);
+        scroll.addView(list);
+        new AlertDialog.Builder(a)
+                .setTitle("Tablet Display settings")
+                .setView(scroll)
+                .setPositiveButton("Save", (d, w) -> {
+                    prefs.edit()
+                            .putString("web_url", url.getText().toString().replaceAll("\\s", ""))
+                            .putBoolean("web_bar", bar.isChecked())
+                            .apply();
+                    onSaved.saved();
+                })
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Close app", (d, w) -> onExit.run())
+                .show();
+    }
+
+    static boolean showAddressBar(Activity a) {
+        return a.getSharedPreferences(PREFS, Activity.MODE_PRIVATE).getBoolean("web_bar", true);
     }
 
     /**

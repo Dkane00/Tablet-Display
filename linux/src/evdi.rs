@@ -63,7 +63,7 @@ struct ClipRect {
 fn ioctl<T>(fd: i32, req: libc::c_ulong, arg: *mut T) -> std::io::Result<i32> {
     loop {
         // SAFETY: arg points at a struct laid out like the kernel's, alive for the call.
-        let r = unsafe { libc::ioctl(fd, req, arg) };
+        let r = unsafe { libc::ioctl(fd, req as _, arg) };
         if r >= 0 {
             return Ok(r);
         }

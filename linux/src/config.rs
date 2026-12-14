@@ -6,8 +6,13 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// "mirror" (copy a monitor) or "extend" (the tablet is an extra monitor).
+    /// "mirror" (copy a monitor), "extend" (the tablet is an extra monitor) or
+    /// "web" (show a web page; no desktop needed).
     pub mode: String,
+    /// Web mode: the page to show. localhost and this machine's name go over USB.
+    pub web_url: String,
+    /// Web mode: more ports of this machine that the page links to.
+    pub web_ports: Vec<u16>,
     /// Monitor to mirror: an xrandr name like HDMI-1, or "primary".
     pub output: String,
     pub fps: u32,
@@ -48,6 +53,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             mode: "mirror".into(),
+            web_url: "http://localhost/".into(),
+            web_ports: Vec::new(),
             output: "primary".into(),
             fps: 30,
             bitrate_kbps: 8000,
@@ -117,12 +124,24 @@ impl Config {
         let num = |v: &str| v.parse::<u32>().map_err(|_| format!("{k}: not a number: {v}"));
         match k {
             "mode" => {
-                if v != "mirror" && v != "extend" {
-                    return Err(format!("mode: use mirror or extend (got {v})"));
+                if v != "mirror" && v != "extend" && v != "web" {
+                    return Err(format!("mode: use mirror, extend or web (got {v})"));
                 }
                 self.mode = v.into()
             }
             "output" => self.output = v.into(),
+            "web_url" => {
+                if v.is_empty() || v.len() > 2000 || v.contains(char::is_whitespace) {
+                    return Err(format!("web_url: not a web address: {v}"));
+                }
+                self.web_url = v.into()
+            }
+            "web_ports" => {
+                let ports = v.split(',').map(str::trim).filter(|p| !p.is_empty());
+                self.web_ports = ports
+                    .map(|p| p.parse::<u16>().map_err(|_| format!("web_ports: not a port: {p}")))
+                    .collect::<Result<_, _>>()?
+            }
             "fps" => self.fps = num(v)?.clamp(5, 60),
             "bitrate_kbps" | "bitrate" => self.bitrate_kbps = num(v)?.clamp(500, 50000),
             "port" => self.port = num(v)? as u16,
@@ -183,7 +202,14 @@ impl Config {
         for line in prefs.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
-            if v.is_empty() || !TABLET_KEYS.contains(&k) {
+            // A web page host offers only the address. A desktop never takes
+            // "web" from the tablet: that is for the PC's own config.
+            let allowed = if self.mode == "web" {
+                k == "web_url"
+            } else {
+                TABLET_KEYS.contains(&k) && !(k == "mode" && v == "web")
+            };
+            if v.is_empty() || !allowed {
                 continue; // empty = "use the PC's setting"
             }
             if let Err(e) = c.set(k, v) {
@@ -217,7 +243,10 @@ fn print_help() {
     println!(
         "tablet-display — use an Android tablet on USB as a touch screen\n\n\
          Settings come from {} (key = value) and can be overridden here:\n  \
-         --mode M           mirror (copy a monitor) or extend (an extra monitor)\n  \
+         --mode M           mirror (copy a monitor), extend (an extra monitor)\n                     \
+         or web (show a web page, no desktop needed)\n  \
+         --web-url A        web mode: the page to show (default http://localhost/)\n  \
+         --web-ports P,P    web mode: more ports the page links to\n  \
          --keyboard K       auto (tablet keyboard opens on text fields) or manual\n  \
          --output NAME      monitor to mirror (xrandr name, or primary)\n  \
          --extend-method M  split (half of an output) or evdi (virtual monitor)\n  \

@@ -98,7 +98,7 @@ pub struct Finger {
 
 fn ioctl_int(fd: i32, req: libc::c_ulong, val: u32) -> std::io::Result<()> {
     // SAFETY: plain integer-argument ioctl on an open uinput fd.
-    let r = unsafe { libc::ioctl(fd, req, val as libc::c_ulong) };
+    let r = unsafe { libc::ioctl(fd, req as _, val as libc::c_ulong) };
     if r < 0 {
         Err(std::io::Error::last_os_error())
     } else {
@@ -108,7 +108,7 @@ fn ioctl_int(fd: i32, req: libc::c_ulong, val: u32) -> std::io::Result<()> {
 
 fn ioctl_ptr<T>(fd: i32, req: libc::c_ulong, val: &T) -> std::io::Result<()> {
     // SAFETY: the struct layout matches the kernel's, and it outlives the call.
-    let r = unsafe { libc::ioctl(fd, req, val as *const T) };
+    let r = unsafe { libc::ioctl(fd, req as _, val as *const T) };
     if r < 0 {
         Err(std::io::Error::last_os_error())
     } else {
