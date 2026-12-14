@@ -23,8 +23,14 @@ fn adb(cfg: &Config, serial: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// adb serials of devices attached by USB and ready. Network (wifi adb)
-/// devices have a ":" in their serial and are skipped — this is a USB tool.
+/// Wifi adb devices are "address:port", or "adb-...._adb-tls-connect._tcp" when
+/// adb found them by itself. This is a USB tool, and taking one over would pull
+/// the tablet away from the machine it is plugged into.
+fn over_network(serial: &str) -> bool {
+    serial.contains(':') || serial.contains("._adb")
+}
+
+/// adb serials of devices attached by USB and ready.
 fn usb_devices(cfg: &Config) -> Option<Vec<String>> {
     let out = Command::new(&cfg.adb).arg("devices").stdin(Stdio::null()).output().ok()?;
     if !out.status.success() {
@@ -38,7 +44,7 @@ fn usb_devices(cfg: &Config) -> Option<Vec<String>> {
                 let mut p = l.split_whitespace();
                 let serial = p.next()?;
                 let state = p.next()?;
-                (state == "device" && !serial.contains(':')).then(|| serial.to_string())
+                (state == "device" && !over_network(serial)).then(|| serial.to_string())
             })
             .filter(|s| cfg.serial.is_empty() || *s == cfg.serial)
             .collect(),
@@ -103,5 +109,15 @@ pub fn watch(cfg: Config) {
             None => {}
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wifi_devices_are_not_usb() {
+        assert!(super::over_network("192.168.1.5:37123"));
+        assert!(super::over_network("adb-R00X000000X-AbCdEf._adb-tls-connect._tcp"));
+        assert!(!super::over_network("R00X000000X"));
     }
 }
