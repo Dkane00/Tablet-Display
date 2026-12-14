@@ -28,6 +28,16 @@ On Linux Mint or Ubuntu: `sh setup/install-linux.sh`. See [docs/INSTALL.md](docs
     was killed.
 - `extend_method = evdi` is the older virtual monitor. It made the whole PC lag badly here.
 
+## Who can connect
+
+The PC program only accepts a connection that carries a secret key. It makes a new key each time a
+tablet is set up and hands it to the app over `adb`, so other apps on the tablet cannot see your
+screen or type on your PC. The PC program and the app must be updated together.
+
+This does not protect against anyone who can use `adb` itself, which includes other accounts on
+the same PC. In web page mode, the web server ports carried over the cable can be reached by other
+apps on the tablet, so give a page that matters its own password.
+
 ## Wayland (untested)
 
 Written without a Wayland system to try it on, so expect problems. It should work on desktops with

@@ -47,6 +47,7 @@ pub struct Config {
 
 pub const APP_PACKAGE: &str = "io.github.dkane00.tabletdisplay";
 pub const APP_ACTIVITY: &str = "io.github.dkane00.tabletdisplay/.MainActivity";
+pub const APP_KEY_RECEIVER: &str = "io.github.dkane00.tabletdisplay/.KeyReceiver";
 pub const TOUCH_DEVICE_NAME: &str = "Tablet Display Touch";
 pub const MOUSE_DEVICE_NAME: &str = "Tablet Display Pointer";
 pub const KEYBOARD_DEVICE_NAME: &str = "Tablet Display Keyboard";

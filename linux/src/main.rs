@@ -9,6 +9,7 @@ mod adb;
 mod config;
 mod display;
 mod evdi;
+mod key;
 mod session;
 mod pointer;
 mod split;
@@ -19,7 +20,7 @@ mod web;
 
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn log(msg: &str) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -62,26 +63,42 @@ fn main() {
     // Only after the port is ours, so a second copy cannot undo a running split.
     split::recover(cfg.port);
 
-    let watch_cfg = cfg.clone();
-    std::thread::spawn(move || adb::watch(watch_cfg));
+    let keys = Arc::new(key::Keys::default());
+    let (watch_cfg, watch_keys) = (cfg.clone(), keys.clone());
+    std::thread::spawn(move || adb::watch(watch_cfg, watch_keys));
 
     // Only one tablet session at a time: a new connection replaces the old one.
     let current: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
     // A new connection waits for the old one to clean up, so two never change
     // the screens at once.
     let turn: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
+    // Turned away connections are logged now and then, not every time.
+    let complained: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
-        if let Ok(mut cur) = current.lock() {
-            if let Some(old) = cur.take() {
-                let _ = old.shutdown(Shutdown::Both);
-            }
-            *cur = stream.try_clone().ok();
-        }
-        let (cfg, turn) = (cfg.clone(), turn.clone());
+        let Ok(mut stream) = conn else { continue };
+        let (cfg, turn, current) = (cfg.clone(), turn.clone(), current.clone());
+        let (keys, complained) = (keys.clone(), complained.clone());
         std::thread::spawn(move || {
+            // Only a connection with the key may replace the one in use.
+            let hello = match session::greet(&mut stream, &keys) {
+                Ok(h) => h,
+                Err(e) => {
+                    let mut last = complained.lock().unwrap_or_else(|e| e.into_inner());
+                    if last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                        *last = Some(Instant::now());
+                        log(&format!("connection turned away: {e}"));
+                    }
+                    return;
+                }
+            };
+            if let Ok(mut cur) = current.lock() {
+                if let Some(old) = cur.take() {
+                    let _ = old.shutdown(Shutdown::Both);
+                }
+                *cur = stream.try_clone().ok();
+            }
             let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = session::run(&cfg, stream) {
+            if let Err(e) = session::run(&cfg, stream, hello) {
                 log(&format!("session ended: {e}"));
             }
         });

@@ -46,7 +46,8 @@ how to use it.
 | `--serial S` | Chooses the tablet when several Android devices are plugged in |
 | `--yes` | Does not ask before installing packages |
 
-Running the script again is safe: it updates the program and keeps your settings file.
+Running the script again is safe: it updates the program and keeps your settings file. Update the
+PC program and the app together: the PC turns away an app that is too old.
 
 ## If something goes wrong
 

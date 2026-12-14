@@ -552,7 +552,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 h = m.heightPixels;
             }
             int dpi = getResources().getDisplayMetrics().densityDpi;
-            byte[] prefs = SettingsDialog.prefsText(MainActivity.this).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            // The settings, and the key that shows the PC we are the app it set up.
+            byte[] prefs = (SettingsDialog.prefsText(MainActivity.this)
+                    + "key=" + KeyReceiver.key(MainActivity.this) + "\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             byte[] head = {'T', 'D', 'S', 'P', 2,
                     (byte) (w >> 8), (byte) w, (byte) (h >> 8), (byte) h, (byte) (dpi >> 8), (byte) dpi,
                     (byte) (prefs.length >> 8), (byte) prefs.length};

@@ -4,6 +4,8 @@
 //!   tablet → PC, once:  "TDSP" , version u8 (1 or 2), screen width u16, height u16, dpi u16
 //!                       version 2 adds: length u16, then the tablet's settings as
 //!                       UTF-8 "key=value" lines (empty value = use the PC's setting)
+//!                       One line is "key=…", the secret the PC gave the app over
+//!                       adb (see key.rs); without it the PC hangs up.
 //!   tablet → PC, then:  type u8, length u16, payload
 //!       type 1 TOUCH: count u8, then count × (pointer id u8, x u16, y u16)
 //!                     x/y are 0..65535 across the video picture; the list is
@@ -23,6 +25,7 @@
 //!       type 4 KEYBOARD: u8, a text field was tapped (1) or something else (0)
 
 use crate::config::{Config, KEYBOARD_DEVICE_NAME, MOUSE_DEVICE_NAME, TOUCH_DEVICE_NAME};
+use crate::key::Keys;
 use crate::touch::{Finger, InputDevice, Keyboard, Tap, TouchMouse, TouchScreen};
 use crate::{display, evdi, log, pointer, split, video, wayland};
 use std::io::{Read, Write};
@@ -73,7 +76,15 @@ fn info_text(pc_cfg: &Config, cfg: &Config, monitors: &[display::Monitor], shown
     info
 }
 
-pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
+/// What the tablet says when it connects.
+pub struct Hello {
+    head: [u8; 11],
+    prefs: String,
+}
+
+/// Reads the hello and checks the key in it. Nothing else happens for a
+/// connection that fails here.
+pub fn greet(stream: &mut TcpStream, keys: &Keys) -> Result<Hello, String> {
     let io = |e: std::io::Error| e.to_string();
     stream.set_nodelay(true).map_err(io)?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(io)?;
@@ -90,12 +101,25 @@ pub fn run(pc_cfg: &Config, mut stream: TcpStream) -> Result<(), String> {
         stream.read_exact(&mut text).map_err(|e| format!("no settings from tablet: {e}"))?;
         prefs = String::from_utf8_lossy(&text).to_string();
     }
+    if !keys.accepts(&prefs) {
+        return Err("no key or an old one (another app, or a copy of ours that needs updating)".into());
+    }
+    Ok(Hello { head: hello, prefs })
+}
+
+pub fn run(pc_cfg: &Config, mut stream: TcpStream, hello: Hello) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let Hello { head: hello, prefs } = hello;
     let (mut eff, problems) = pc_cfg.with_tablet_prefs(&prefs);
     for p in problems {
         log(&format!("tablet setting ignored: {p}"));
     }
-    let chosen: Vec<String> =
-        prefs.lines().filter(|l| l.split_once('=').map(|(_, v)| !v.trim().is_empty()).unwrap_or(false)).map(String::from).collect();
+    // (The key is never logged.)
+    let chosen: Vec<String> = prefs
+        .lines()
+        .filter(|l| l.split_once('=').is_some_and(|(k, v)| k != "key" && !v.trim().is_empty()))
+        .map(String::from)
+        .collect();
     if !chosen.is_empty() {
         log(&format!("tablet asks for: {}", chosen.join(", ")));
     }

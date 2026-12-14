@@ -4,11 +4,15 @@
 //! With `wifi = yes` it also uses a tablet that was paired over Android's
 //! wireless debugging, for machines whose USB ports and tablet don't get along.
 
-use crate::config::{Config, APP_ACTIVITY, APP_PACKAGE};
+use crate::config::{Config, APP_ACTIVITY, APP_KEY_RECEIVER, APP_PACKAGE};
+use crate::key::Keys;
 use crate::log;
 use std::collections::HashSet;
+use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn adb(cfg: &Config, serial: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(&cfg.adb)
@@ -102,13 +106,42 @@ fn connect_wireless(cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn connect_tablet(cfg: &Config, serial: &str) -> Result<bool, String> {
+/// Gives the app its key. The command goes in on stdin, so the key never shows
+/// in this computer's process list.
+fn send_key(cfg: &Config, serial: &str, key: &str) -> Result<(), String> {
+    let mut child = Command::new(&cfg.adb)
+        .args(["-s", serial, "shell"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run adb: {e}"))?;
+    // --include-stopped-packages: a just installed app has never run.
+    let command = format!("am broadcast --include-stopped-packages -n {APP_KEY_RECEIVER} --es key {key}\n");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(command.as_bytes()).map_err(|e| format!("could not send the key: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("could not run adb: {e}"))?;
+    // The receiver answers 1; an app too old to have it leaves 0.
+    if String::from_utf8_lossy(&out.stdout).contains("result=1") {
+        Ok(())
+    } else {
+        Err("the app did not take the key — update the app on the tablet".into())
+    }
+}
+
+fn connect_tablet(cfg: &Config, serial: &str, keys: &Keys) -> Result<bool, String> {
     let has_app = adb(cfg, serial, &["shell", "pm", "path", APP_PACKAGE]).unwrap_or_default();
     if !has_app.contains("package:") {
         return Ok(false); // some other phone or radio — leave it alone
     }
     let port = format!("tcp:{}", cfg.port);
     adb(cfg, serial, &["reverse", &port, &port])?;
+    // If this fails (an older app), carry on: the app is turned away when it
+    // connects, and that gets the key sent again.
+    if let Err(e) = send_key(cfg, serial, &keys.renew(serial)?) {
+        log(&format!("tablet {serial}: {e}"));
+    }
     adb(cfg, serial, &["shell", "am", "start", "-n", APP_ACTIVITY])?;
     Ok(true)
 }
@@ -130,12 +163,13 @@ pub fn tunnel(cfg: &Config, tablet_port: u16, here: u16) -> Result<(), String> {
 /// Runs forever. A tablet is set up once when it appears; unplugging and
 /// plugging back in starts it again. A device without the app is looked at
 /// again every few rounds, so the app can be installed while it is plugged in.
-pub fn watch(cfg: Config) {
+pub fn watch(cfg: Config, keys: Arc<Keys>) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut without_app: HashSet<String> = HashSet::new();
     let mut warned = false;
     let mut wifi_warned = false;
     let mut round = 0u32;
+    let mut resent: Option<Instant> = None;
     loop {
         // Looking around the network takes a moment: every fifth time is enough.
         if cfg.wifi && round % 5 == 0 {
@@ -155,11 +189,22 @@ pub fn watch(cfg: Config) {
                 warned = false;
                 seen.retain(|s| now.contains(s));
                 without_app.retain(|s| now.contains(s));
+                keys.keep(&now.iter().cloned().collect());
+                // The app may have lost its key (its data was cleared): send it
+                // again, but not so often that a stranger's tries keep us busy.
+                if resent.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) && keys.rejected.swap(false, Ordering::Relaxed) {
+                    for serial in &seen {
+                        if let Some(key) = keys.get(serial) {
+                            let _ = send_key(&cfg, serial, &key);
+                        }
+                    }
+                    resent = Some(Instant::now());
+                }
                 for serial in now {
                     if seen.contains(&serial) || without_app.contains(&serial) {
                         continue;
                     }
-                    match connect_tablet(&cfg, &serial) {
+                    match connect_tablet(&cfg, &serial, &keys) {
                         Ok(true) => {
                             let how = if over_network(&serial) { "found on wifi" } else { "plugged in" };
                             log(&format!("tablet {serial} {how}: tunnel up, app started"));

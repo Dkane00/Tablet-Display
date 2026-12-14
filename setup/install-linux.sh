@@ -155,7 +155,11 @@ build_app() {
 
 tablet_app() {
     if [ -z "$APK" ]; then
-        if [ -f "$BUILT" ]; then echo; echo "using the app already built: $BUILT"; else build_app; fi
+        if [ -f "$BUILT" ] && [ -z "$(find "$HERE/android/app/src" "$HERE/android/app/build.gradle" -newer "$BUILT")" ]; then
+            echo; echo "using the app already built: $BUILT"
+        else
+            build_app
+        fi
         APK=$BUILT
     fi
     say "Putting the app on the tablet"

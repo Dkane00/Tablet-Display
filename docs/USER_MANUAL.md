@@ -281,6 +281,7 @@ Wayland support was written without a Wayland system to try it on, so expect pro
 | Problem | What to try |
 |---|---|
 | The app stays on "Waiting for the PC" | Check that the Linux program is running (`pgrep -x tablet-display`). Unplug the cable and plug it in again |
+| The app stays on "Waiting for the PC" after an update, and the log says "connection turned away" | The app is older than the PC program. Put the new app on the tablet: `sh setup/install-linux.sh --app-only` |
 | Nothing happens when you plug in | Check that USB debugging is on and allowed: `adb devices` should list the tablet as `device`. Try another cable |
 | Picture but no touch | Run `sh setup/install-touch-permission.sh` once, then log out and in |
 | The keyboard does not open by itself | Swipe up with three fingers. Check that Keyboard is not set to Manual |
