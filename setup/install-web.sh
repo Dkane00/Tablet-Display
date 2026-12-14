@@ -4,18 +4,22 @@
 # or touch drivers are needed there. Run this on your PC:
 #
 #   setup/install-web.sh user@host [web address]      (address: http://localhost/)
+# To log in with a particular SSH key: SSH_KEY=~/.ssh/name setup/install-web.sh ...
 #
 # On that machine it needs SSH and sudo, and it only adds:
 #   the "adb" package, /opt/tablet-display and tablet-display.service
 # Undo, on that machine:
 #   sudo systemctl disable --now tablet-display
 #   sudo rm -r /opt/tablet-display /etc/systemd/system/tablet-display.service
-#   sudo apt-get remove adb        (if nothing else uses it)
+#   sudo apt-get autoremove --purge adb      (if nothing else uses it)
 # The tablet must have the app already (adb install android/app/.../app-debug.apk).
 set -e
 HOST=${1:?usage: install-web.sh user@host [web address]}
 URL=${2:-http://localhost/}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+case $HOST in ?*@?*) ;; *) echo "Give the machine as user@host"; exit 1 ;; esac
+ssh() { command ssh ${SSH_KEY:+-i "$SSH_KEY"} "$@"; }
+scp() { command scp ${SSH_KEY:+-i "$SSH_KEY"} "$@"; }
 case $URL in *[!A-Za-z0-9:/._?=%~+-]*) echo "That address has characters this script does not handle"; exit 1 ;; esac
 
 case $(ssh "$HOST" dpkg --print-architecture) in
